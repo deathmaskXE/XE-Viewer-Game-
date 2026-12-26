@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { FittedImage } from "./FittedImage";
 import type { TextRegion } from "@/lib/bench/translation";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, Layers, X } from "lucide-react";
 
 type Layer = { name: string; visible: boolean };
 
@@ -20,6 +20,7 @@ export function PsdViewer({ url, zoom, onZoom, pan, onPan, regions, dimensions }
   const [previewSize, setPreviewSize] = useState({ width: 0, height: 0 });
   const [error, setError] = useState("");
   const [selected, setSelected] = useState(0);
+  const [layersOpen,setLayersOpen]=useState(false);
   const workerRef = useRef<Worker | null>(null);
   const previewRef = useRef<string | null>(null);
   const imageArea = useRef<HTMLDivElement>(null);
@@ -30,7 +31,7 @@ export function PsdViewer({ url, zoom, onZoom, pan, onPan, regions, dimensions }
     if (!area) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      onZoom((value) => Math.min(8, Math.max(0.25, value * Math.exp(-event.deltaY * 0.001))));
+      onZoom((value) => Math.min(16, Math.max(0.25, value * Math.exp(-event.deltaY * 0.001))));
     };
     area.addEventListener("wheel", onWheel, { passive: false });
     return () => area.removeEventListener("wheel", onWheel);
@@ -78,7 +79,7 @@ export function PsdViewer({ url, zoom, onZoom, pan, onPan, regions, dimensions }
   if (!layers) return <p className="p-4 text-sm text-muted">Leyendo capas… Puedes seguir usando el visor.</p>;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         ref={imageArea}
         className="relative min-h-0 flex-1 touch-none overflow-hidden bg-bg"
@@ -95,8 +96,9 @@ export function PsdViewer({ url, zoom, onZoom, pan, onPan, regions, dimensions }
       >
         {preview ? <FittedImage url={preview} alt="Vista de las capas" zoom={zoom} pan={pan} regions={regions} dimensions={dimensions} /> : <p className="p-4 text-sm text-muted">Preparando vista…</p>}
       </div>
-      <aside className="flex max-h-56 w-full shrink-0 flex-col border-t border-border bg-bg-elevated lg:max-h-none lg:w-60 lg:border-t-0 lg:border-l">
-        <p className="border-b border-border px-3 py-2 text-xs font-medium text-muted">Capas · {layers.length}</p>
+      <button className="absolute right-3 top-3 z-10 flex items-center gap-2 rounded border border-border bg-bg-elevated px-3 py-2 text-xs" aria-pressed={layersOpen} onClick={()=>setLayersOpen(v=>!v)}><Layers className="size-4"/>Capas PSD</button>
+      <aside className={`${layersOpen?"flex":"hidden"} absolute inset-y-0 right-0 z-20 w-[min(15rem,100%)] flex-col border-l border-border bg-bg-elevated shadow-xl`}>
+        <div className="flex items-center justify-between border-b border-border px-3 py-2"><p className="text-xs font-medium text-muted">Capas · {layers.length}</p><button aria-label="Cerrar capas PSD" onClick={()=>setLayersOpen(false)}><X className="size-4"/></button></div>
         <div className="mesa-scroll min-h-0 flex-1 overflow-auto p-1">
           {[...layers].reverse().map((layer, reverseIndex) => {
             const index = layers.length - 1 - reverseIndex;

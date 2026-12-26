@@ -51,16 +51,18 @@ export function Bench() {
   const [leftDiagramId, setLeftDiagramId] = useState<string | null>(null);
   const [rightDiagramId, setRightDiagramId] = useState<string | null>(null);
   const [importTarget, setImportTarget] = useState<"left" | "right">("right");
+  const paneImportSplit=useRef(false);
   const [paneChooser, setPaneChooser] = useState<"left" | "right" | null>(null);
   const paneFileRef = useRef<HTMLInputElement>(null);
   const paneFolderRef = useRef<HTMLInputElement>(null);
   const beforeImportIds = useRef<string[]>([]);
-  const startPaneImport = (target: "left" | "right", folder = false) => {
+  const startPaneImport = (target: "left" | "right", folder = false, split = diagramLayout==="split") => {
+    paneImportSplit.current=split;
     setImportTarget(target);
     beforeImportIds.current = project?.diagrams.map(d => d.id) ?? [];
     (folder ? paneFolderRef : paneFileRef).current?.click();
   };
-  const finishPaneImport = async (files: File[], folder = false, target = importTarget) => {
+  const finishPaneImport = async (files: File[], folder = false, target = importTarget, split = paneImportSplit.current) => {
     if (!files.length) return;
     // Import as documents in the active workspace, not a new board project.
     await importFiles(files, true);
@@ -68,11 +70,15 @@ export function Bench() {
     const current = state.projects.find(p => p.id === state.activeId);
     const added = current?.diagrams.filter(d => !beforeImportIds.current.includes(d.id)) ?? [];
     if (added.length) {
-      if (diagramLayout === "full" && target === "right" && activeDiagramId) setLeftDiagramId(activeDiagramId);
-      if (target === "left") setLeftDiagramId(added[0].id);
-      else setRightDiagramId(added[0].id);
-      setDiagramLayout("split");
-      setPaneChooser(null);
+      if(split){
+        if (diagramLayout === "full" && target === "right" && activeDiagramId && diagramOpen) setLeftDiagramId(activeDiagramId);
+        if (target === "left") {setLeftDiagramId(added[0].id);if(visibleRight)setActiveDiagram(visibleRight.id);}
+        else {setRightDiagramId(added[0].id);setActiveDiagram(added[0].id);}
+        setDiagramLayout("split");
+      }else{
+        setLeftDiagramId(null);setRightDiagramId(added[0].id);setActiveDiagram(added[0].id);setDiagramLayout("full");
+      }
+      setPaneChooser(null);openFiles(false);openParts(false);
     }
   };
 
@@ -161,6 +167,7 @@ export function Bench() {
   const clearTransient = useBench((state) => state.clearTransient);
   const dismissNotice = useBench((state) => state.dismissNotice);
   const dismissHint = useBench((state) => state.dismissHint);
+  useEffect(()=>{if(!notice||!/^Abierto:|^Carpeta .+:/.test(notice))return;const timer=window.setTimeout(dismissNotice,3500);return()=>clearTimeout(timer);},[notice,dismissNotice]);
   const openFiles = useBench((state) => state.openFiles);
   const openParts = useBench((state) => state.openParts);
   const importFiles = useBench((state) => state.importFiles);
@@ -321,21 +328,21 @@ export function Bench() {
   const translationOverlay = project?.overlays.find((overlay) => overlay.id === translationOverlayId) ?? null;
   const activeDiagram = project?.diagrams.find((diagram) => diagram.id === activeDiagramId) ?? null;
   const diagramUrl = activeDiagram ? urls[activeDiagram.id] : undefined;
-  const visibleLeft = project?.diagrams.find(d => d.id === leftDiagramId) ?? (project?.board ? null : project?.diagrams[0] ?? null);
-  const visibleRight = project?.diagrams.find(d => d.id === rightDiagramId) ?? activeDiagram;
+  const visibleLeft = project?.diagrams.find(d => d.id === leftDiagramId) ?? null;
+  const visibleRight = diagramLayout==="split" ? project?.diagrams.find(d => d.id === rightDiagramId) ?? activeDiagram : activeDiagram;
   const openDocument = (id: string) => {
-    if (!diagramOpen) {
-      setDiagramLayout("full");
-      setRightDiagramId(id);
-    } else if (diagramLayout === "full" && activeDiagramId !== id) {
-      setLeftDiagramId(activeDiagramId);
-      setRightDiagramId(id);
-      setDiagramLayout("split");
-    } else if (diagramLayout === "split") {
-      setRightDiagramId(id);
-    } else setRightDiagramId(id);
-    setActiveDiagram(id);
+    if(diagramLayout!=="split"||!diagramOpen){setLeftDiagramId(null);setDiagramLayout("full");}
+    setRightDiagramId(id);setActiveDiagram(id);openFiles(false);openParts(false);
   };
+  const changeLayout=(layout:"full"|"split",id:string)=>{
+    setDiagramLayout(layout);
+    if(layout==="full"){setLeftDiagramId(null);setRightDiagramId(id);setActiveDiagram(id);setPaneChooser(null);}
+    else {setRightDiagramId(id);setActiveDiagram(id);}
+    openFiles(false);openParts(false);
+  };
+  const closeDocument=()=>{setDiagramLayout("full");setLeftDiagramId(null);setRightDiagramId(null);setPaneChooser(null);toggleDiagram();};
+  const splitDocuments=diagramOpen&&diagramLayout==="split";
+  const showBoardTools=boardTools&&(!diagramOpen||(splitDocuments&&!visibleLeft));
   const selected = selectedPart != null ? board?.parts[selectedPart] : null;
   const selectedPins = useMemo(()=>board && selectedPart != null ? board.pins.filter((pin) => pin.part === selectedPart) : [],[board,selectedPart]);
   const nail = selectedNail != null ? board?.nails[selectedNail] : null;
@@ -343,12 +350,7 @@ export function Bench() {
   const unitId = UNIT_PRESETS.find((preset) => Math.abs(preset.unitsPerMm - (project?.unitsPerMm ?? 0)) < 1e-4)?.id ?? "mil";
 
   const sheetClass = (open: boolean) =>
-    cn(
-      "min-h-0 flex-col bg-bg-elevated",
-      "max-lg:absolute max-lg:inset-0 max-lg:z-20",
-      open ? "flex" : "hidden",
-      "lg:flex lg:static",
-    );
+    cn("absolute inset-y-0 z-40 min-h-0 max-w-full flex-col bg-bg-elevated shadow-xl",open ? "flex" : "hidden");
 
   return (
     <div
@@ -380,7 +382,7 @@ export function Bench() {
     >
       <input ref={paneFileRef} type="file" multiple className="sr-only" aria-label="Abrir archivo en ventana" accept=".psd,.psb,.pdf,.png,.jpg,.jpeg,.webp,.svg,.kicad_sch" onChange={e => { const files=[...(e.target.files ?? [])]; e.target.value=""; void finishPaneImport(files); }} />
       <input type="file" multiple className="sr-only" aria-label="Abrir carpeta en ventana" ref={(element) => { paneFolderRef.current=element; element?.setAttribute("webkitdirectory",""); element?.setAttribute("directory",""); }} onChange={e => { const files=[...(e.target.files ?? [])]; e.target.value=""; void finishPaneImport(files,true); }} />
-      <input ref={compareRef} type="file" className="sr-only" aria-label="Elegir diagrama para comparar" accept=".psd,.psb,.pdf,.png,.jpg,.jpeg,.webp,.svg,.kicad_sch" onChange={(event) => { const files = event.target.files; if(files?.length) void importFiles([...files], true); event.target.value = ""; }} />
+      <input ref={compareRef} type="file" className="sr-only" aria-label="Elegir diagrama para comparar" accept=".psd,.psb,.pdf,.png,.jpg,.jpeg,.webp,.svg,.kicad_sch" onChange={(event) => { const files = event.target.files; if(files?.length) void finishPaneImport([...files],false,"right",true); event.target.value = ""; }} />
       <input
         ref={fileRef}
         type="file"
@@ -391,10 +393,10 @@ export function Bench() {
         onChange={(event) => {
           const list = event.target.files;
           if (list?.length) {
-            if (diagramOpen && project?.diagrams.length) {
+            if (diagramOpen && diagramLayout==="split" && project && [...list].every(f=>/\.(pdf|png|jpg|jpeg|webp|gif|bmp|svg|psd|psb|kicad_sch)$/i.test(f.name))) {
               setImportTarget("right");
               beforeImportIds.current = project.diagrams.map(d=>d.id);
-              void finishPaneImport([...list],false,"right");
+              void finishPaneImport([...list],false,"right",true);
             } else void importFiles([...list]);
           }
           event.target.value = "";
@@ -413,16 +415,16 @@ export function Bench() {
         onChange={(event) => {
           const list = event.target.files;
           if (list?.length) {
-            if (diagramOpen && project?.diagrams.length) {
+            if (diagramOpen && diagramLayout==="split" && project) {
               setImportTarget("right");
               beforeImportIds.current = project.diagrams.map(d=>d.id);
-              void finishPaneImport([...list],true,"right");
+              void finishPaneImport([...list],true,"right",true);
             } else void importFolder([...list]);
           }
           event.target.value = "";
         }}
       />
-      <div className={"xe-brand-banner"+(viewer==="3d"?" xe-brand-compact":"")}>
+      <div className="xe-brand-banner xe-brand-compact">
         <h1 className="xe-neon-title">XE VIEWER</h1>
         <div className="xe-brand-tabs" role="tablist" aria-label="Elegir visor">
           <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "xe"} variant={viewer === "xe" ? "primary" : "ghost"} onClick={() => setViewer("xe")}>XE VIEWER</Button>
@@ -449,6 +451,9 @@ export function Bench() {
           <FolderPlus className="size-4" />
           {readingFolder ? "Leyendo carpeta…" : "Abrir carpeta"}
         </Button>
+        <Button variant={filesOpen?"primary":"quiet"} aria-pressed={filesOpen} onClick={()=>openFiles()}>Archivos</Button>
+        <Button variant={partsOpen?"primary":"quiet"} aria-pressed={partsOpen} onClick={()=>openParts()}>Inspector</Button>
+        {project?.diagrams.length ? <Button variant="quiet" onClick={()=>{if(diagramOpen)closeDocument();else if(activeDiagram)openDocument(activeDiagram.id);else openDocument(project.diagrams[0].id);}}>{diagramOpen?(board?"Volver al boardview":"Cerrar documento"):"Ver diagrama"}</Button> : null}
         <Button variant="quiet" onClick={() => {
           const width = Math.min(480, window.screen.availWidth);
           const height = Math.min(720, window.screen.availHeight);
@@ -496,8 +501,8 @@ export function Bench() {
             <p className="mt-3 text-xs text-muted">El importe lo eliges tú. Puedes usar PayPal o transferencia. Verifica el beneficiario antes de confirmar. ¡Gracias por apoyar mi trabajo!</p>
           </div>
         </details>
-        {boardTools ? <>
-        <Button variant="quiet" disabled={importing} onClick={() => compareRef.current?.click()}>Comparar diagrama</Button>
+        {showBoardTools ? <>
+        <Button variant="quiet" disabled={importing} onClick={() => {beforeImportIds.current=project?.diagrams.map(d=>d.id)??[];compareRef.current?.click();}}>Comparar diagrama</Button>
         {board && rearOpen ? <Button variant={syncLayers ? "primary" : "quiet"} aria-pressed={syncLayers} onClick={() => { if (!syncLayers && board) { const values={...frontLayers,...Object.fromEntries(getLayerRows(board,layerAssignments,"top").map(r=>[r.key,frontLayers[r.key]??defaultLayerVisible(r.role,"top",r.key)]))};setFrontLayers(values);setRearLayers(values); } setSyncLayers(!syncLayers); }}>{syncLayers ? "🔗 Capas sincronizadas" : "🔓 Capas independientes"}</Button> : null}
         <Button variant={rearOpen ? "primary" : "quiet"} aria-pressed={rearOpen} onClick={() => setSide(rearOpen ? "top" : "both")}>Dos caras</Button>
         <div className="flex rounded-panel border border-border p-1">
@@ -552,11 +557,12 @@ export function Bench() {
             <ZoomIn className="size-4" />
           </Button>
         </div>
+        {selectedNet&&<span role="status" className="max-w-56 truncate rounded border border-border px-2 py-1 text-xs text-cyan-200">Red {selectedNet}</span>}
         </> : null}
       </header>
 
       <div className="relative flex min-h-0 flex-1">
-        <aside className={cn(sheetClass(filesOpen), "xe-sidebar lg:w-60 lg:border-r lg:border-border")}>
+        <aside className={cn(sheetClass(filesOpen), "xe-sidebar left-0 w-[min(18rem,100%)] border-r border-border")}>
         <details className="mx-3 my-3 hidden shrink-0 lg:block" onToggle={event => {
           if (!event.currentTarget.open || !("speechSynthesis" in window)) return;
           const thanks = new SpeechSynthesisUtterance("Gracias por apoyar XE Game Viewer");
@@ -602,7 +608,7 @@ export function Bench() {
             <Button size="icon" variant="quiet" aria-label="Nueva placa" onClick={() => void newEmpty()}>
               <Plus className="size-4" />
             </Button>
-            <Button className="lg:hidden" size="icon" variant="ghost" aria-label="Cerrar placas" onClick={() => openFiles(false)}>
+            <Button size="icon" variant="ghost" aria-label="Cerrar placas" onClick={() => openFiles(false)}>
               <X className="size-4" />
             </Button>
           </div>
@@ -681,16 +687,20 @@ export function Bench() {
           </div>
         </aside>
 
-        <div className="relative flex min-w-0 flex-1">
-          <div className={cn("grid min-h-0 min-w-0 flex-1", diagramOpen && diagramLayout==="split" && "xe-compare")}>
+        <div className="relative flex min-h-0 min-w-0 flex-1">
+          <div className={cn("xe-work-grid grid min-h-0 min-w-0 flex-1", splitDocuments && "xe-compare")}>
             <div className={cn("relative flex min-h-0 min-w-0", diagramOpen && (diagramLayout === "full" || (diagramLayout === "split" && Boolean(visibleLeft))) && "hidden")}>
-              {ready && project?.folder ? (
+              {splitDocuments && !visibleLeft && !board && !project?.folder ? <div className="flex min-h-0 w-full flex-col items-center justify-center gap-3 bg-bg p-4 text-sm">
+                <Button onClick={()=>startPaneImport("left",false,true)}>Abrir archivo en la izquierda</Button>
+                <Button variant="quiet" onClick={()=>startPaneImport("left",true,true)}>Abrir carpeta</Button>
+                {project?.diagrams.filter(d=>d.id!==visibleRight?.id).map(d=><Button key={d.id} variant="quiet" onClick={()=>setLeftDiagramId(d.id)}>{d.name}</Button>)}
+              </div> : ready && project?.folder ? (
                 <FolderGallery
                   name={project.name}
                   items={project.diagrams}
                   urls={urls}
                   activeId={diagramOpen ? activeDiagramId : null}
-                  onOpen={openDocument}
+                  onOpen={id=>splitDocuments?setLeftDiagramId(id):openDocument(id)}
                 />
               ) : ready ? (
                 <section className="flex min-w-0 flex-1 flex-col">
@@ -716,7 +726,7 @@ export function Bench() {
               ) : (
                 <div className="flex flex-1 items-center justify-center text-sm text-muted">Abriendo la mesa…</div>
               )}
-              {rearOpen && board ? <section className="flex min-w-0 flex-1 flex-col border-l border-border bg-bg-elevated">
+              {rearOpen && board && !project?.folder ? <section className="flex min-w-0 flex-1 flex-col border-l border-border bg-bg-elevated">
                 <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Inferior · cyan</h2>
                 {layerControls("rear")}
                 {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={rearLayers} layerAssignments={layerAssignments} linked linkedCamera={linkedCamera} pane="rear" onCameraSync={setLinkedCamera} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
@@ -747,18 +757,18 @@ export function Bench() {
                   <Button size="sm" onClick={() => setPaneChooser(paneChooser==="left"?null:"left")}>Elegir archivo</Button>
                 </div>
                 {paneChooser==="left" ? <div className="max-h-36 overflow-auto border-b border-border bg-bg-elevated p-2">{project?.diagrams.map(d => <button key={d.id} className="block w-full p-2 text-left text-xs" onClick={() => {setLeftDiagramId(d.id);setPaneChooser(null)}}>{d.name}</button>)}</div> : null}
-                <div className="flex min-h-0 flex-1"><DiagramPane key={visibleLeft.id} diagram={visibleLeft} url={urls[visibleLeft.id]} onClose={() => {setLeftDiagramId(null);setDiagramLayout("full")}} layout="split" onLayoutChange={setDiagramLayout}/></div>
+                <div className="flex min-h-0 flex-1"><DiagramPane key={visibleLeft.id} diagram={visibleLeft} url={urls[visibleLeft.id]} onClose={() => {if(visibleRight)changeLayout("full",visibleRight.id);else closeDocument();}} layout="split" onLayoutChange={layout=>changeLayout(layout,visibleLeft.id)}/></div>
               </div>
             ) : null}
             {diagramOpen && visibleRight && urls[visibleRight.id] ? (
               <div className="relative flex min-h-0 min-w-0 flex-col">
-                <div className="flex shrink-0 flex-wrap gap-1 border-b border-border bg-bg-elevated p-1">
+                {splitDocuments ? <div className="flex shrink-0 flex-wrap gap-1 border-b border-border bg-bg-elevated p-1">
                   <Button size="sm" onClick={() => startPaneImport("right")}>Abrir archivo</Button>
                   <Button size="sm" onClick={() => startPaneImport("right",true)}>Abrir carpeta</Button>
                   <Button size="sm" onClick={() => setPaneChooser(paneChooser==="right"?null:"right")}>Elegir archivo</Button>
-                </div>
+                </div> : null}
                 {paneChooser==="right" ? <div className="max-h-36 overflow-auto border-b border-border bg-bg-elevated p-2">{project?.diagrams.map(d => <button key={d.id} className="block w-full p-2 text-left text-xs" onClick={() => {setRightDiagramId(d.id);setActiveDiagram(d.id);setPaneChooser(null)}}>{d.name}</button>)}</div> : null}
-                <div className="flex min-h-0 flex-1"><DiagramPane key={visibleRight.id} diagram={visibleRight} url={urls[visibleRight.id]} onClose={() => {if(diagramLayout==="split"&&visibleLeft){setRightDiagramId(null);setDiagramLayout("full");setActiveDiagram(visibleLeft.id)}else toggleDiagram()}} layout={diagramLayout} onLayoutChange={setDiagramLayout}/></div>
+                <div className="flex min-h-0 flex-1"><DiagramPane key={visibleRight.id} diagram={visibleRight} url={urls[visibleRight.id]} onClose={() => {if(splitDocuments&&visibleLeft)changeLayout("full",visibleLeft.id);else closeDocument()}} layout={diagramLayout} onLayoutChange={layout=>changeLayout(layout,visibleRight.id)}/></div>
               </div>
             ) : null}
           </div>
@@ -786,12 +796,12 @@ export function Bench() {
           ) : null}
         </div>
 
-        <aside className={cn(sheetClass(partsOpen), "xe-inspector lg:w-80 lg:border-l lg:border-border")}>
+        <aside className={cn(sheetClass(partsOpen), "xe-inspector right-0 w-[min(20rem,100%)] border-l border-border")}>
           <div className="flex items-center gap-2 border-b border-border px-3 py-2">
             <h2 className="flex-1 text-sm font-medium">
               {board ? `${board.parts.length} piezas · ${board.format}` : "Piezas"}
             </h2>
-            <Button className="lg:hidden" size="icon" variant="ghost" aria-label="Cerrar panel" onClick={() => openParts(false)}>
+            <Button size="icon" variant="ghost" aria-label="Cerrar panel" onClick={() => openParts(false)}>
               <X className="size-4" />
             </Button>
           </div>
@@ -975,7 +985,7 @@ export function Bench() {
                         "h-11 min-w-0 flex-1 truncate rounded-control px-2 text-left text-sm",
                         diagram.id === activeDiagramId && diagramOpen ? "bg-bg-subtle" : "hover:bg-bg-subtle",
                       )}
-                      onClick={() => setActiveDiagram(diagram.id)}
+                      onClick={() => openDocument(diagram.id)}
                     >
                       {diagram.name}
                     </button>
@@ -991,7 +1001,7 @@ export function Bench() {
                 <p className="text-xs text-muted">PDF o SVG del esquema.</p>
               )}
               {project?.diagrams.length ? (
-                <Button size="sm" variant={diagramOpen ? "primary" : "quiet"} onClick={toggleDiagram}>
+                <Button size="sm" variant={diagramOpen ? "primary" : "quiet"} onClick={()=>{if(diagramOpen)closeDocument();else if(activeDiagram)openDocument(activeDiagram.id);}}>
                   {diagramOpen ? "Ocultar diagrama" : "Ver diagrama"}
                 </Button>
               ) : null}
@@ -1019,12 +1029,12 @@ export function Bench() {
         </aside>
       </div>
 
-      {boardTools ? <div className="grid shrink-0 grid-cols-3 gap-2 border-t border-border bg-bg-elevated px-3 py-2 lg:hidden" aria-label="Elegir cara de la placa">
+      {showBoardTools ? <div className="grid shrink-0 grid-cols-3 gap-2 border-t border-border bg-bg-elevated px-3 py-2 lg:hidden" aria-label="Elegir cara de la placa">
         <Button variant={side === "top" ? "primary" : "quiet"} aria-pressed={side === "top"} onClick={() => setSide("top")}>Sup</Button>
         <Button variant={side === "bottom" ? "primary" : "quiet"} aria-pressed={side === "bottom"} onClick={() => setSide("bottom")}>Inf</Button>
         <Button variant={side === "both" ? "primary" : "quiet"} aria-pressed={side === "both"} onClick={() => setSide(side === "both" ? "top" : "both")}>Dos caras</Button>
       </div> : null}
-      {boardTools ? <div className="grid shrink-0 grid-cols-3 gap-2 border-t border-border bg-bg-elevated px-3 py-2 lg:hidden" aria-label="Controles táctiles de la placa">
+      {showBoardTools ? <div className="grid shrink-0 grid-cols-3 gap-2 border-t border-border bg-bg-elevated px-3 py-2 lg:hidden" aria-label="Controles táctiles de la placa">
         <Button variant="quiet" aria-label="Alejar placa en celular" onClick={() => viewRef.current?.zoomBy(1 / 1.25)}><ZoomOut className="size-4" />Alejar</Button>
         <Button variant="quiet" aria-label="Centrar placa en celular" onClick={() => viewRef.current?.fit()}><LocateFixed className="size-4" />Centrar</Button>
         <Button variant="primary" aria-label="Acercar placa en celular" onClick={() => viewRef.current?.zoomBy(1.25)}><ZoomIn className="size-4" />Acercar</Button>

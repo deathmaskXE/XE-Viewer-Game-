@@ -218,3 +218,18 @@ nav { padding-bottom: env(safe-area-inset-bottom); }
 .xe-brand-compact .xe-neon-title { font-size:clamp(24px,3vw,40px) !important; margin:0; }
 .xe-brand-compact .xe-brand-tabs { gap:6px; }
 .xe-brand-compact .xe-viewer-tab { font-size:14px !important; min-width:96px; height:38px; padding:6px 12px; }
+
+/* Full browser workspace unless the user explicitly divides it. The
+   file list/inspector are drawers and do not consume canvas width. */
+.xe-work-grid { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
+.xe-work-grid.xe-compare { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.xe-diagram-toolbar { min-height:40px; padding-block:2px; }
+.xe-diagram-toolbar h2 { flex-basis:auto; }
+.xe-brand-compact { min-height:52px; }
+.xe-brand-compact .xe-viewer-tab { min-height:38px; }
+@media (max-width: 700px) {
+  .xe-work-grid.xe-compare { grid-template-columns:minmax(0,1fr);grid-template-rows:repeat(2,minmax(0,1fr)); }
+  .xe-brand-compact { justify-content:center; gap:6px; padding:5px 8px; }
+  .xe-brand-compact .xe-neon-title { font-size:24px !important; }
+  .xe-diagram-toolbar h2 { flex-basis:100%; }
+}

@@ -213,6 +213,7 @@ export const useBench = create<BenchState>((set, get) => ({
           hint: !hint,
           activeOverlayId: active.overlays[0]?.id ?? null,
           activeDiagramId: active.diagrams[0]?.id ?? null,
+          diagramOpen: !active.board&&!active.folder&&active.diagrams.length>0,
           side: "top",
           mirror: false,
         });
@@ -285,8 +286,11 @@ export const useBench = create<BenchState>((set, get) => ({
       query: "",
       activeOverlayId: project.overlays[0]?.id ?? null,
       activeDiagramId: project.diagrams[0]?.id ?? null,
-      diagramOpen: false,
+      diagramOpen: !project.board&&!project.folder&&project.diagrams.length>0,
       filesOpen: false,
+      partsOpen: false,
+      side: "top",
+      mirror: false,
     });
     const urls = await urlsFor(project);
     if (token !== activationToken) {
@@ -706,8 +710,9 @@ async function importFilesImpl(
       targetId = next.id;
     }
 
-    if (targetId) await get().activate(targetId);
-    if (boards.length === 0 || extras.some((item) => item.role === "diagram")) {
+    // Comparing adds documents to the current project without resetting board selection/camera.
+    if (targetId && !(compare&&active&&boards.length===0)) await get().activate(targetId);
+    if (boards.length === 0) {
       set({ diagramOpen: true });
     }
     const summary = [

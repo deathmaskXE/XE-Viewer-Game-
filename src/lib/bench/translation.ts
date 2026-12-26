@@ -54,8 +54,8 @@ export async function readImageText(options: {
   const { url, name, mime, language, page, status } = options;
   if (mime.includes("pdf") || /\.pdf$/i.test(name)) {
     status("Leyendo la página del PDF…");
-    const pdfjs = await import("pdfjs-dist");
-    const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const workerUrl = (await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")).default;
     pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
     const response = await fetch(url);
     if (!response.ok) throw new Error("No pude abrir el PDF.");
