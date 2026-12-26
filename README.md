@@ -61,3 +61,32 @@ Con una placa abierta, pulsa Comparar diagrama y elige PSD, PDF, imagen o .kicad
 
 ## Capas de BoardView
 En cada cara se incluye el menú CAPAS para mostrar u ocultar componentes, cobre frontal, cobre trasero, pads, vías/testpoints y contorno. El botón de barra superior alterna capas sincronizadas e independientes. Las redes GND con nombre identificable se dibujan negras con brillo azul marino. Las capas disponibles dependen de los metadatos que el archivo origen proporciona; pistas sin información de cara se ocultan al desactivar una de las capas de cobre.
+
+---
+
+## XE PCB VIEWER 3D PRO — Xbox Series 1914
+
+La pestaña **XE PCB 3D** integra Three.js y archivos GLB exportados desde KiCad. Incluye MCU Board, SOC Board y Power Button, sus PCB originales y sus PDF esquemáticos. No modifica el formato ni la persistencia de los proyectos anteriores.
+
+### Probar en Windows
+
+1. Descomprime el ZIP en una carpeta nueva para conservar tu versión anterior.
+2. Abre PowerShell o CMD dentro de la carpeta que contiene `package.json` (Node.js 24 recomendado).
+3. Ejecuta `npm ci` y después `npm run dev`.
+4. Abre la dirección local que aparece en la terminal y selecciona **XE PCB 3D**.
+
+Para producción usa `npm run build` y publica el contenido de `dist/` con el mismo flujo GitHub Pages que ya utiliza el proyecto. No abras `dist/index.html` directamente desde el Explorador; necesita un servidor HTTP local o hosting.
+
+### Controles
+- Arrastra con el ratón para rotar; rueda para acercar; botón derecho para desplazar.
+- Usa Superior, Inferior o Isométrica para orientar y encuadrar la placa.
+- Haz clic en una referencia 3D o búscala en el panel lateral. Se muestra su valor y conexiones del KiCad original, cuando existen.
+- Localizar en 2D importa la placa y su esquemático en el visor existente y busca la referencia seleccionada.
+- Abrir GLB permite visualizar otros modelos locales en formato GLB autocontenido. La identificación de referencias depende de que los nodos tengan nombres de componentes. Los GLB externos no se asocian automáticamente a un proyecto 2D.
+
+### Cómo completar o actualizar las geometrías
+El archivo original contenía referencias a modelos KiCad externos y algunas no pudieron recuperarse. Consulta `public/models/xbox1914/COBERTURA.md`. No se inventaron modelos ni mediciones. Si ya tienes todos los modelos funcionando en KiCad, utiliza KiCad 10 con las mismas bibliotecas y exporta desde PCB Editor a GLB o mediante `kicad-cli pcb export glb --include-pads --include-tracks --include-silkscreen --include-soldermask --subst-models -o MCU_Board.glb MCU_Board.kicad_pcb`. Los modelos VRML necesitan un STEP equivalente para ese exportador. Sustituye el GLB correspondiente en `public/models/xbox1914/` y vuelve a compilar. No es necesario alterar el archivo PCB original del visor.
+
+Los componentes y terminales se obtienen de la fuente aportada, no son mediciones reales. Verifica geometrías, pinout y nets en KiCad antes de diagnosticar.
+
+**Versión precompilada:** este ZIP incluye `dist/`. Para probar sin instalar dependencias de Node, si tienes Python en Windows ejecuta `py -m http.server 8080 --bind 127.0.0.1 --directory dist` desde la carpeta del proyecto y abre http://127.0.0.1:8080 . Para publicar o modificar el código, usa el flujo npm indicado arriba. La máscara verde se ajustó visualmente para aproximarse a la vista original de KiCad; las coordenadas y geometría de los componentes no se alteran.

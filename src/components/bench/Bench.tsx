@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import type { Pcb1914 } from "@/components/bench/Pcb3D";
+const Pcb3D = lazy(() => import("@/components/bench/Pcb3D"));
 import {
   Crosshair,
   Eye,
@@ -102,13 +104,13 @@ export function Bench() {
     const availableKeys = new Set(available.map(layerKey));
     const sourceStack = board?.copperStack?.map(layerKey) ?? [];
     const knownStack = [...new Set(sourceStack)].filter(key => availableKeys.has(key));
-    const fallback = ["topCopper", ...dynamic.filter(key => /^inner\d+$/.test(key)), "bottomCopper"];
+    const fallback: BoardLayer[] = ["topCopper", ...dynamic.filter(key => /^inner\d+$/.test(key)), "bottomCopper"];
     const orderedCopper: BoardLayer[] = (knownStack.length ? knownStack : fallback).filter(key => availableKeys.has(key) || key === "topCopper" || key === "bottomCopper");
     if (face === "rear" && board?.format !== "XZZ") orderedCopper.reverse();
     const extras = dynamic.filter(key => !/^inner\d+$/.test(key) && !orderedCopper.includes(key));
     const keys: BoardLayer[] = [
       ...orderedCopper,
-      ...(face === "front" ? ["topSilk", "bottomSilk"] : ["bottomSilk", "topSilk"]),
+      ...((face === "front" ? ["topSilk", "bottomSilk"] : ["bottomSilk", "topSilk"]) as BoardLayer[]),
       "components", "pads", "vias", "outline", ...extras,
     ];
     const state = face === "front" ? frontLayers : rearLayers;
@@ -165,8 +167,25 @@ export function Bench() {
   const viewRef = useRef<ViewportHandle>(null);
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
-  const [viewer, setViewer] = useState<"xe" | "nexus">("xe");
+  const [viewer, setViewer] = useState<"xe" | "nexus" | "3d">("xe");
   const [nexusOpened, setNexusOpened] = useState(false);
+  const openPcb1914 = async (entry: Pcb1914, reference: string) => {
+    const name = entry.file + ".kicad_pcb";
+    const base = import.meta.env.BASE_URL + "models/xbox1914/";
+    const existing = useBench.getState().projects.find(p => p.sourceName === name && p.board?.format === "KiCad");
+    if (existing) await activate(existing.id);
+    else {
+      const [pcb, pdf] = await Promise.all([fetch(base + name), fetch(base + entry.pdf)]);
+      if (!pcb.ok || !pdf.ok) throw new Error("No pude cargar los archivos 1914.");
+      await importFiles([new File([await pcb.blob()], name), new File([await pdf.blob()], entry.pdf, {type:"application/pdf"})]);
+    }
+    const state = useBench.getState();
+    const current = state.projects.find(p => p.id === state.activeId);
+    if (current?.sourceName !== name) throw new Error("No pude abrir la placa 2D.");
+    const idx = current.board?.parts.findIndex(p => p.name === reference) ?? -1;
+    if (idx >= 0) { state.setSide(current.board?.parts[idx].side === "bottom" ? "bottom" : "top");state.selectPart(idx,true); }
+    setViewer("xe");
+  };
   const [readingFolder, setReadingFolder] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
@@ -386,8 +405,10 @@ export function Bench() {
         <div className="xe-brand-tabs" role="tablist" aria-label="Elegir visor">
           <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "xe"} variant={viewer === "xe" ? "primary" : "ghost"} onClick={() => setViewer("xe")}>XE VIEWER</Button>
           <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "nexus"} variant={viewer === "nexus" ? "primary" : "ghost"} onClick={() => { setNexusOpened(true); setViewer("nexus"); }}>NEXUS</Button>
+          <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "3d"} variant={viewer === "3d" ? "primary" : "ghost"} onClick={() => setViewer("3d")}>XE PCB 3D</Button>
         </div>
       </div>
+      {viewer === "3d" ? <Suspense fallback={<div className="p-4 text-muted">Preparando visor 3D…</div>}><Pcb3D onBoard={openPcb1914} /></Suspense> : null}
       {nexusOpened ? <div className={viewer === "nexus" ? "flex min-h-0 flex-1 flex-col" : "hidden"}><NexusViewer /></div> : null}
       <div className={viewer === "xe" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       <header className="xe-header flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
