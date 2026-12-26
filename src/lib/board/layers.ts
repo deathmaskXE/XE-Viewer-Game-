@@ -1,0 +1,100 @@
+import type { Board, BoardSegment, Side } from "./types.ts";
+
+export type CopperRole = "top" | "bottom" | "inner";
+export type LayerRole = CopperRole | "unknown" | "graphic";
+export type LayerAssignments = Record<string, CopperRole>;
+export type BoardLayer = "components" | "topCopper" | "bottomCopper" | "pads" | "vias" | "outline" | "zones" | "unclassified" | `inner${number}` | "topSilk" | "bottomSilk" | `source:${string}`;
+export type BoardLayerState = Record<string, boolean>;
+export const DEFAULT_BOARD_LAYERS: BoardLayerState = { components: true, pads: true, vias: true, outline: true, zones: true };
+export const BOARD_LAYER_NAMES: Record<string,string> = {components:"Componentes",topCopper:"TOP · frontal",bottomCopper:"BOTTOM · trasera",pads:"Pads y pines",vias:"Vías y testpoints",outline:"Contorno",zones:"Planos / zonas",topSilk:"TOP SILK",bottomSilk:"BOTTOM SILK",unclassified:"Sin capa indicada"};
+export const TRACE_COLORS: Record<LayerRole,string> = {top:"#ff252b",bottom:"#00e7ff",inner:"#ffe135",unknown:"#a9b2bb",graphic:"#39433a"};
+export const ROLE_LABEL: Record<LayerRole,string> = {top:"Frontal",bottom:"Trasera",inner:"Interna",unknown:"Sin confirmar",graphic:"Gráfica"};
+
+export function namedRole(layer?:string):LayerRole {
+  if(!layer)return "unknown";
+  // Only unambiguous names; numeric identifiers alone do not establish stack order.
+  const n=layer.trim().toLowerCase().replace(/[ ._-]/g,"");
+  if(/^(?:fcu|frontcu|frontcopper|top|toplayer|topcu|topcopper|frontal|superior)$/.test(n))return "top";
+  if(/^(?:bcu|backcu|backcopper|bottom|bottomlayer|bottomcu|bottomcopper|bot|trasera|inferior)$/.test(n))return "bottom";
+  if(/^(?:in(?:ner|ternal)?\d+(?:cu|copper)?|(?:midlayer|mid|innerlayer|internal(?:layer|plane)|plane)\d+)$/.test(n))return "inner";
+  if(/^(?:edgecuts|outline|contorno|(?:f|b)(?:silks|fab|crtyd|mask|paste|adhes)|(?:top|bottom)(?:silk|silkscreen|overlay|solder|paste)|mechanical\d+)$/.test(n))return "graphic";
+  return "unknown";
+}
+export function layerRole(board:Pick<Board,"format"|"copperStack">,layer?:string,assignments:LayerAssignments={}):LayerRole {
+  const named=namedRole(layer);
+  if(named!=="unknown")return named;
+  if(!layer)return "unknown";
+  // A stack explicitly stored in a supported source (not XZZ's observed IDs).
+  if(board.format!=="XZZ"&&board.copperStack&&board.copperStack.length>=2){
+    const i=board.copperStack.indexOf(layer);
+    if(i>=0)return i===0?"top":i===board.copperStack.length-1?"bottom":"inner";
+  }
+  const role=Object.hasOwn(assignments,layer)?assignments[layer]:undefined;
+  return role==="top"||role==="bottom"||role==="inner"?role:"unknown";
+}
+export function layerKey(layer:string):BoardLayer {
+  const m=/^In(\d+)\.Cu$/.exec(layer);
+  if(m)return `inner${Number(m[1])}`;
+  if(layer==="F.Cu")return "topCopper";
+  if(layer==="B.Cu")return "bottomCopper";
+  if(layer==="F.SilkS")return "topSilk";
+  if(layer==="B.SilkS")return "bottomSilk";
+  if(layer==="Edge.Cuts")return "outline";
+  return `source:${layer}`;
+}
+export function segmentKey(s:Pick<BoardSegment,"layer"|"side">):BoardLayer {
+  if(s.layer)return layerKey(s.layer);
+  return s.side==="top"?"topCopper":s.side==="bottom"?"bottomCopper":"unclassified";
+}
+export function segmentRole(board:Pick<Board,"format"|"copperStack">,s:Pick<BoardSegment,"layer"|"side">,assignments:LayerAssignments={}):LayerRole {
+  // The exact layer beats an item's face hint (XZZ mirrored placement is not a copper-stack ID).
+  if(s.layer)return layerRole(board,s.layer,assignments);
+  return s.side==="top"?"top":s.side==="bottom"?"bottom":"unknown";
+}
+export function defaultLayerVisible(role:LayerRole,view:Side,key?:BoardLayer):boolean {
+  if(role==="graphic"){
+    if(key==="outline")return true;
+    if(key==="topSilk")return view!=="bottom";
+    if(key==="bottomSilk")return view!=="top";
+    return false;
+  }
+  return view==="both"||role==="inner"||role==="unknown"||role===view;
+}
+export function segmentLayerVisible(board:Pick<Board,"format"|"copperStack">,segment:Pick<BoardSegment,"layer"|"side">,state:BoardLayerState,view:Side,assignments:LayerAssignments={}):boolean {
+  const key=segmentKey(segment);
+  return state[key]??defaultLayerVisible(segmentRole(board,segment,assignments),view,key);
+}
+export function traceLayerLabel(board:Pick<Board,"format"|"copperStack">,s:Pick<BoardSegment,"layer"|"side">,assignments:LayerAssignments={}):string {
+  const role=segmentRole(board,s,assignments);
+  const raw=s.layer?(board.format==="XZZ"&&s.layer==="F.Cu"?"ID 1":s.layer.startsWith("XZZ.Cu.")?`ID ${s.layer.split(".").at(-1)}`:s.layer):"sin capa";
+  return `${ROLE_LABEL[role]} · ${raw}`;
+}
+export type LayerRow={key:BoardLayer;source?:string;label:string;role:LayerRole;segments:number;zones:number;manual:boolean;assignable:boolean};
+export function getLayerRows(board:Board,assignments:LayerAssignments={},view:Side="top"):LayerRow[] {
+  const rows=new Map<BoardLayer,LayerRow>();
+  const ensure=(layer?:string,side?:Side)=>{
+    const key=segmentKey({layer,side});
+    let row=rows.get(key);
+    if(!row){
+      const role=segmentRole(board,{layer,side},assignments);
+      const source=layer;
+      const baseRole=layerRole(board,source,{});
+      const label=board.format==="XZZ"&&layer==="F.Cu"?"ID 1 · TOP":layer?.startsWith("XZZ.Cu.")?`ID ${layer.split(".").at(-1)}`:layer??BOARD_LAYER_NAMES[key]??"Sin capa";
+      row={key,source,label:source&&board.layerAliases?.[source]?`${label} · ${board.layerAliases[source]}`:label,role,segments:0,zones:0,manual:Boolean(source&&Object.hasOwn(assignments,source)&&baseRole==="unknown"),assignable:Boolean(source&&baseRole==="unknown")};
+      rows.set(key,row);
+    }
+    return row;
+  };
+  for(const layer of [...(board.availableLayers??[]),...(board.format!=="XZZ"?board.copperStack??[]:[])])if(layer)ensure(layer);
+  for(const s of board.segments)ensure(s.layer,s.side).segments++;
+  for(const z of board.copperZones??[])ensure(z.layer).zones++;
+  // The recorded stack takes precedence over sorting by names. Unconfirmed IDs stay separate.
+  const rank:Record<LayerRole,number>=view==="bottom"?{bottom:0,inner:1,top:2,unknown:3,graphic:4}:{top:0,inner:1,bottom:2,unknown:3,graphic:4};
+  return [...rows.values()].sort((a,b)=>{
+    if(rank[a.role]!==rank[b.role])return rank[a.role]-rank[b.role];
+    const stack=board.format==="XZZ"?[]:board.copperStack??[];
+    const ai=stack.indexOf(a.source??""),bi=stack.indexOf(b.source??"");
+    if(ai>=0&&bi>=0&&ai!==bi)return view==="bottom"?bi-ai:ai-bi;
+    return a.label.localeCompare(b.label,undefined,{numeric:true});
+  });
+}

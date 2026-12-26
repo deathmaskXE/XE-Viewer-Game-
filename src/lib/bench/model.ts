@@ -1,3 +1,4 @@
+import type { LayerAssignments } from "@/lib/board/layers";
 import type { Board } from "@/lib/board/types";
 
 export type OverlayRecord = {
@@ -28,6 +29,7 @@ export type ProjectRecord = {
   sample: boolean;
   folder?: boolean;
   board: Board | null;
+  layerAssignments?: LayerAssignments;
   sourceName: string | null;
   unitsPerMm: number;
   overlays: OverlayRecord[];

@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
-import { acceptsSide, pickAt, pickTrace, prepare, type Bounds } from "@/lib/board/geometry";
-import type { Board } from "@/lib/board/types";
+import { acceptsSide, pickAt, pickTraceSegment, prepare, type Bounds } from "@/lib/board/geometry";
+import type { Board, BoardSegment, Side } from "@/lib/board/types";
 import { formatMm, formatSpan } from "@/lib/board/units";
 import type { OverlayRecord, Tool, ViewSide } from "@/lib/bench/model";
 import { useBench } from "@/lib/bench/store";
@@ -12,29 +12,12 @@ export type ViewportHandle = {
   panBy: (dx: number, dy: number) => void;
 };
 
-export type BoardLayer = "components" | "topCopper" | "bottomCopper" | "pads" | "vias" | "outline" | `inner${number}` | "topSilk" | "bottomSilk" | `source:${string}`;
-export type BoardLayerState = Record<string, boolean>;
-export const DEFAULT_BOARD_LAYERS: BoardLayerState = { components: true, topCopper: true, bottomCopper: true, pads: true, vias: true, outline: true, topSilk: true, bottomSilk: true };
-export const BOARD_LAYER_NAMES: Record<string, string> = { components: "Componentes", topCopper: "TOP", bottomCopper: "BOTTOM", pads: "Pads y pines", vias: "Vías y testpoints", outline: "Contorno", topSilk: "TOP SILK", bottomSilk: "BOTTOM SILK" };
-export const BOARD_LAYER_KEYS: BoardLayer[] = ["components", "topCopper", "bottomCopper", "pads", "vias", "outline", "topSilk", "bottomSilk"];
-export function layerKey(layer: string): BoardLayer {
-  const match = /^In(\d+)\.Cu$/.exec(layer);
-  if (match) return `inner${Number(match[1])}`;
-  if (layer === "F.Cu") return "topCopper";
-  if (layer === "B.Cu") return "bottomCopper";
-  if (layer === "F.SilkS") return "topSilk";
-  if (layer === "B.SilkS") return "bottomSilk";
-  if (layer === "Edge.Cuts") return "outline";
-  return `source:${layer}`;
-}
-export function segmentLayerVisible(segment: { layer?: string; side?: string }, state: BoardLayerState): boolean {
-  if (segment.layer) return state[layerKey(segment.layer)] !== false;
-  return segment.side === "top" ? state.topCopper !== false : segment.side === "bottom" ? state.bottomCopper !== false : state.topCopper !== false || state.bottomCopper !== false;
-}
+import { DEFAULT_BOARD_LAYERS, segmentLayerVisible, segmentRole, TRACE_COLORS, traceLayerLabel, type BoardLayerState, type LayerAssignments, type LayerRole } from "@/lib/board/layers";
 const isGround = (net?: string) => /(?:^|[^a-z0-9])(?:[adp]?gnd|ground|vss)(?:$|[^a-z0-9])/i.test(net ?? "");
 type Props = {
   board: Board | null;
   layers?: BoardLayerState;
+  layerAssignments?: LayerAssignments;
   projectId: string | null;
   overlays: OverlayRecord[];
   urls: Record<string, string>;
@@ -70,9 +53,12 @@ const PAL = {
 
 type Cam = { x: number; y: number; zoom: number };
 
-export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, projectId, overlays, urls, unitsPerMm, ref, viewSide, viewMirror, marker, onCursor, strictFace = false, syncedZoom, onZoomSync, syncedPan, panSource, onPanSync }: Props) {
+export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignments = {}, projectId, overlays, urls, unitsPerMm, ref, viewSide, viewMirror, marker, onCursor, strictFace = false, syncedZoom, onZoomSync, syncedPan, panSource, onPanSync }: Props) {
   const layerRef = useRef(layers);
   layerRef.current = layers;
+  const assignmentRef = useRef(layerAssignments);
+  assignmentRef.current = layerAssignments;
+  const eligibleTrace=(b:Board,s:BoardSegment,v:Side)=>segmentRole(b,s,assignmentRef.current)!=="graphic"&&segmentLayerVisible(b,s,layerRef.current,v,assignmentRef.current);
   const panSyncRef = useRef(onPanSync);
   panSyncRef.current = onPanSync;
   const zoomSyncRef = useRef(onZoomSync);
@@ -269,6 +255,16 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, projectId, over
 
     drawOverlays(false);
 
+    // Only explicit filled polygons from KiCad/JSON; no fabricated copper planes.
+    if(layerRef.current.zones!==false)for(const zone of live.copperZones??[]){
+      if(!segmentLayerVisible(live,zone,layerRef.current,current.side,assignmentRef.current))continue;
+      const role=segmentRole(live,zone,assignmentRef.current);
+      const hot=Boolean(current.selectedNet&&zone.net===current.selectedNet);
+      ctx.save();ctx.beginPath();zone.points.forEach((pt,i)=>{const p=project(pt.x,pt.y);if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);});
+      ctx.closePath();ctx.fillStyle=TRACE_COLORS[role];ctx.globalAlpha=hot ? .32 : .13;ctx.fill("evenodd");
+      ctx.strokeStyle=TRACE_COLORS[role];ctx.globalAlpha=hot ? .75 : .4;ctx.lineWidth=hot?1.5:.7;ctx.stroke();ctx.restore();
+    }
+
     const underlay = current.overlays.some((overlay) => overlay.visible && !overlay.above);
     ctx.lineWidth = 1;
     if (layerRef.current.components) live.parts.forEach((part, index) => {
@@ -325,24 +321,27 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, projectId, over
     ctx.lineWidth = 1;
     const hotNet = current.selectedNet;
     if (live.segments.length) {
-      // Batch by source width and selection; use the same visibility rules for both.
-      const batches = new Map<string, { path: Path2D; width: number; hot: boolean }>();
+      // Preserve actual layer, width and net. Current face is painted last.
+      const batches = new Map<string, {path:Path2D;width:number;hot:boolean;role:LayerRole}>();
       for (const segment of live.segments) {
-        if (!segmentLayerVisible(segment, layerRef.current)) continue;
-        if (strictFace && segment.side && !acceptsSide(segment.side, current.side)) continue;
-        const a = project(segment.x1, segment.y1), b = project(segment.x2, segment.y2);
-        const hot = Boolean(hotNet && !selectedGround && segment.net === hotNet);
-        const width = Math.max(0.55, segment.width ? segment.width * cam.current.zoom : 1);
-        const key = `${hot}:${width}`;
-        let batch = batches.get(key);
-        if (!batch) { batch = { path: new Path2D(), width, hot }; batches.set(key, batch); }
-        batch.path.moveTo(a.x, a.y); batch.path.lineTo(b.x, b.y);
+        if (!segmentLayerVisible(live,segment,layerRef.current,current.side,assignmentRef.current)) continue;
+        const role=segmentRole(live,segment,assignmentRef.current);
+        const a=project(segment.x1,segment.y1),b=project(segment.x2,segment.y2);
+        const hot=Boolean(role!=="graphic"&&hotNet&&!selectedGround&&segment.net===hotNet);
+        const width=Math.max(.55,segment.width?segment.width*cam.current.zoom:1);
+        const key=`${role}:${hot}:${width}`;
+        let batch=batches.get(key);
+        if(!batch){batch={path:new Path2D(),width,hot,role};batches.set(key,batch);}
+        batch.path.moveTo(a.x,a.y);batch.path.lineTo(b.x,b.y);
       }
-      ctx.globalAlpha = 1; ctx.shadowBlur = 0; ctx.lineCap = "round"; ctx.lineJoin = "round";
-      for (const hot of [false, true]) for (const batch of batches.values()) {
-        if (batch.hot !== hot) continue;
-        ctx.strokeStyle = hot ? "#e11919" : "#111811";
-        ctx.lineWidth = hot ? Math.max(1.6, batch.width) : batch.width;
+      const other:LayerRole=current.side==="bottom"?"top":"bottom";
+      const near:LayerRole=current.side==="bottom"?"bottom":"top";
+      const order:LayerRole[]=["graphic","unknown",other,"inner",near];
+      ctx.globalAlpha=1;ctx.shadowBlur=0;ctx.lineCap="round";ctx.lineJoin="round";
+      for(const hot of [false,true])for(const role of order)for(const batch of batches.values()){
+        if(batch.hot!==hot||batch.role!==role)continue;
+        if(hot){ctx.strokeStyle="#ffffff";ctx.lineWidth=Math.max(2.7,batch.width+2);ctx.stroke(batch.path);}
+        ctx.strokeStyle=TRACE_COLORS[role];ctx.lineWidth=hot?Math.max(1.6,batch.width):batch.width;
         ctx.stroke(batch.path);
       }
       ctx.lineWidth = 1;
@@ -486,7 +485,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, projectId, over
     });
   };
 
-  useEffect(() => { requestDraw(); }, [layers]);
+  useEffect(() => { requestDraw(); }, [layers,layerAssignments]);
 
   const fitBox = (box: Bounds, pad = 0.86, remember = false) => {
     const { w, h } = size.current;
@@ -771,12 +770,13 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, projectId, over
             );
             const part = hit.part != null ? latest.current.board.parts[hit.part] : null;
             const pin = hit.pin != null ? latest.current.board.pins[hit.pin] : null;
-            const trace =
-              pin?.net ||
-              pickTrace(latest.current.board, world.x, world.y, 14 / cam.current.zoom);
-            const label = part ? part.name : trace || "";
-            const rect = canvasRef.current?.getBoundingClientRect();
-            setHover(label ? { sx: event.clientX - (rect?.left ?? 0), sy: event.clientY - (rect?.top ?? 0), label: trace && part ? `${label} · ${trace}` : label } : null);
+            const currentBoard=latest.current.board;
+            const picked=pickTraceSegment(currentBoard,world.x,world.y,11/cam.current.zoom,s=>eligibleTrace(currentBoard,s,latest.current.side));
+            const layerLabel=picked?traceLayerLabel(currentBoard,picked,assignmentRef.current):"";
+            const detail=picked?[picked.net,layerLabel,picked.width?formatMm(picked.width,currentBoard.unitsPerMm)+" mm":""].filter(Boolean).join(" · "):"";
+            const label=pin?[part?.name,pin.name,pin.net].filter(Boolean).join(" · "):detail||part?.name||"";
+            const rect=canvasRef.current?.getBoundingClientRect();
+            setHover(label?{sx:event.clientX-(rect?.left??0),sy:event.clientY-(rect?.top??0),label}:null);
           } else setHover(null);
 
           if (pointers.current.size === 2) {
@@ -852,7 +852,8 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, projectId, over
             current.selectNail(hit.nail);
             current.selectNet(nail?.net || null);
           } else {
-            const trace = pickTrace(current.board, world.x, world.y, 14 / cam.current.zoom);
+            const liveBoard=current.board;
+            const trace=pickTraceSegment(liveBoard,world.x,world.y,14/cam.current.zoom,s=>!!s.net&&eligibleTrace(liveBoard,s,current.side))?.net;
             if (trace) {
               current.selectPart(null);
               current.selectNail(null);

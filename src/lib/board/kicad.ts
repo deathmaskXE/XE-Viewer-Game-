@@ -38,14 +38,37 @@ export function parseKicad(name: string, text: string): Board {
   const standalone = root[0] === "footprint" || root[0] === "module";
   if (standalone) root = ["kicad_pcb", root];
   if (root[0] !== "kicad_pcb") throw new Error("Abre la placa .kicad_pcb. Los esquemas y proyectos KiCad necesitan otro lector.");
-  const board: Board = { name: name.replace(/\.[^.]+$/, ""), format: standalone ? "KiCad huella" : "KiCad", unitsPerMm: MIL_PER_MM, parts: [], pins: [], nails: [], segments: [], outline: [], outlineSegments: [], availableLayers: [] };
+  const board: Board = { name: name.replace(/\.[^.]+$/, ""), format: standalone ? "KiCad huella" : "KiCad", unitsPerMm: MIL_PER_MM, parts: [], pins: [], nails: [], segments: [], outline: [], outlineSegments: [], availableLayers: [], copperZones: [] };
+  const isCopperLayer=(s:string)=>/^(F|B|In\d+)\.Cu$/.test(s);
+  const layerEntries=child(root,"layers").filter(Array.isArray) as Node[];
+  const declaredCopper=layerEntries.map(e=>str(e,1)).filter(isCopperLayer);
+  if(declaredCopper.length)board.copperStack=[...new Set(declaredCopper)];
+  board.layerAliases=Object.fromEntries(layerEntries.map(e=>[str(e,1),str(e,3)]).filter(([key,alias])=>isCopperLayer(key)&&alias&&key!==alias));
+  // Calculate real layer positions from explicit copper/dielectric thicknesses.
+  // Exported KiCad GLB uses the laminate underside as y=0 and meters for geometry.
+  const stack=children(child(child(root,"setup"),"stackup"),"layer");
+  const stackParts=stack.map(l=>({name:str(l,1),type:str(child(l,"type"),1),thickness:children(l,"thickness").reduce((sum,t)=>sum+number(t,1),0)}))
+    .filter(l=>isCopperLayer(l.name)||/^dielectric/i.test(l.name));
+  const ordered=stackParts.filter(l=>isCopperLayer(l.name)).map(l=>l.name);
+  if(declaredCopper.length>=2&&ordered.join("|")===declaredCopper.join("|")&&stackParts.every(l=>l.thickness>0)&&stackParts.at(-1)?.name==="B.Cu"){
+    const heights:Record<string,number>={},thicknesses:Record<string,number>={};
+    let y=-(stackParts.at(-1)!.thickness);
+    for(const l of [...stackParts].reverse()){
+      if(isCopperLayer(l.name)){heights[l.name]=y+l.thickness/2;thicknesses[l.name]=l.thickness;}
+      y+=l.thickness;
+    }
+    board.copperHeightsMm=heights;board.copperThicknessMm=thicknesses;
+  }
+  const copperLayers=(tokens:Node)=>tokens.slice(1).flatMap(t=>typeof t!=="string"?[]:t==="*.Cu"?declaredCopper.length?declaredCopper:["F.Cu","B.Cu"]:t==="F&B.Cu"?["F.Cu","B.Cu"]:isCopperLayer(t)?[t]:[]);
   const nets = new Map(children(root, "net").map((node) => [str(node, 1), str(node, 2)]));
   const netName = (node: Node) => { const net = child(node, "net"); return str(net, 2) || nets.get(str(net, 1)) || (Number.isNaN(Number(str(net, 1))) ? str(net, 1) : ""); };
   const convert = (p: BoardPoint) => ({ x: p.x * MIL_PER_MM, y: -p.y * MIL_PER_MM });
-  const edges = (points: BoardPoint[], transform: (p: BoardPoint) => BoardPoint, boundary: boolean, net?: string, side?: Side, layer?: string) => {
-    for (let i = 1; i < points.length; i++) { const a = convert(transform(points[i - 1])), b = convert(transform(points[i])); const edge = { x1: a.x, y1: a.y, x2: b.x, y2: b.y, net, side, layer }; board.segments.push(edge); if (boundary) board.outlineSegments!.push(edge); }
+  const edges = (points: BoardPoint[], transform: (p: BoardPoint) => BoardPoint, boundary: boolean, net?: string, side?: Side, layer?: string, width?: number) => {
+    for (let i = 1; i < points.length; i++) { const a = convert(transform(points[i - 1])), b = convert(transform(points[i])); const edge = { x1: a.x, y1: a.y, x2: b.x, y2: b.y, net, side, layer, width }; board.segments.push(edge); if (boundary) board.outlineSegments!.push(edge); }
   };
   const graphic = (node: Node, transform: (p: BoardPoint) => BoardPoint, copper = false) => {
+    const sourceLayer = str(child(node, "layer"), 1);
+    copper = copper || /^(F|B|In\d+)\.Cu$/.test(sourceLayer);
     const kind = str(node, 0), boundary = str(child(node, "layer"), 1) === "Edge.Cuts";
     if (!boundary && !copper && !standalone && !/^(F|B)\.(SilkS|Fab|CrtYd)$/.test(str(child(node,"layer"),1))) return;
     const a = point(child(node, "start")), b = point(child(node, "end"));
@@ -60,27 +83,41 @@ export function parseKicad(name: string, text: string): Board {
       else { const sweep = number(child(node,"angle"),1)*Math.PI/180; const r=Math.hypot(b.x-a.x,b.y-a.y), start=Math.atan2(b.y-a.y,b.x-a.x); const count=Math.max(4,Math.ceil(Math.abs(sweep)/(Math.PI/36))); points=Array.from({length:count+1},(_,i)=>({x:a.x+r*Math.cos(start+sweep*i/count),y:a.y+r*Math.sin(start+sweep*i/count)})); }
     }
     const layer = str(child(node, "layer"), 1);
-    edges(points, transform, boundary, copper ? netName(node) : undefined, copper ? (layer === "F.Cu" ? "top" : layer === "B.Cu" ? "bottom" : "both") : undefined, layer);
+    const rawWidth = number(child(node,"width"),1) || number(child(child(node,"stroke"),"width"),1);
+    edges(points, transform, boundary, copper ? netName(node) : undefined, copper ? (layer === "F.Cu" ? "top" : layer === "B.Cu" ? "bottom" : "both") : undefined, layer, rawWidth>0 ? rawWidth*MIL_PER_MM : undefined);
   };
   for (const footprint of [...children(root, "footprint"), ...children(root, "module")]) {
     const at = child(footprint, "at"), origin = point(at), angle = -number(at, 3)*Math.PI/180;
     const side: Side = str(child(footprint,"layer"),1).startsWith("B.") ? "bottom" : "top";
-    const transform = (p: BoardPoint) => { const x = side === "bottom" ? -p.x : p.x; return {x:origin.x+x*Math.cos(angle)-p.y*Math.sin(angle),y:origin.y+x*Math.sin(angle)+p.y*Math.cos(angle)}; };
+    const transform = (p: BoardPoint) => { const x = p.x; /* Bottom footprint primitives are already flipped in the board file. */ return {x:origin.x+x*Math.cos(angle)-p.y*Math.sin(angle),y:origin.y+x*Math.sin(angle)+p.y*Math.cos(angle)}; };
     const properties = children(footprint,"property"), texts=children(footprint,"fp_text");
     const ref = properties.find(p=>str(p,1)==="Reference"), reference=texts.find(p=>str(p,1)==="reference");
     const value = properties.find(p=>str(p,1)==="Value"), oldValue=texts.find(p=>str(p,1)==="value");
     const index=board.parts.length;
     board.parts.push({name:str(ref??[],2)||str(reference??[],2)||`U${index+1}`,side,kind:children(footprint,"pad").some(p=>str(p,2)==="thru_hole")?"th":"smd",device:str(value??[],2)||str(oldValue??[],2)||str(footprint,1),center:convert(origin),rot:number(at,3)});
-    for(const pad of children(footprint,"pad")) { const position=convert(transform(point(child(pad,"at")))); const layers=child(pad,"layers"); const both=layers.some(p=>p==="*.Cu")||str(pad,2)==="thru_hole"; board.pins.push({...position,name:str(pad,1),part:index,net:netName(pad),side:both?"both":side}); }
+    for(const pad of children(footprint,"pad")) {
+      const position=convert(transform(point(child(pad,"at")))),layers=copperLayers(child(pad,"layers")),size=point(child(pad,"size"));
+      const both=layers.includes("F.Cu")&&layers.includes("B.Cu");
+      board.pins.push({...position,name:str(pad,1),part:index,net:netName(pad),side:both?"both":layers.includes("B.Cu")?"bottom":layers.includes("F.Cu")?"top":side,layers,size:{x:size.x*MIL_PER_MM,y:size.y*MIL_PER_MM}});
+    }
     for(const item of footprint) if(Array.isArray(item)&&str(item,0).startsWith("fp_")) graphic(item,transform);
   }
-  for(const item of root) if(Array.isArray(item)) { const kind=str(item,0); if(kind.startsWith("gr_")) graphic(item,p=>p); else if(kind==="segment"||kind==="arc") graphic(item,p=>p,true); else if(kind==="via") { const pos=convert(point(child(item,"at"))); board.nails.push({...pos,net:netName(item),side:"both",probe:0}); } }
+  for(const item of root) if(Array.isArray(item)) { const kind=str(item,0); if(kind.startsWith("gr_")) graphic(item,p=>p); else if(kind==="segment"||kind==="arc") graphic(item,p=>p,true); else if(kind==="via") { const pos=convert(point(child(item,"at"))); const layers=copperLayers(child(item,"layers")); const diameter=number(child(item,"size"),1); board.nails.push({...pos,net:netName(item),side:"both",probe:0,layers,diameter:diameter>0?diameter*MIL_PER_MM:undefined}); } }
+  // Stored, already-filled copper shapes only; a zone outline is not proof of copper.
+  for(const zone of children(root,"zone")){
+    if(child(zone,"keepout").length)continue;
+    const net=netName(zone)||str(child(zone,"net_name"),1);
+    for(const fill of children(zone,"filled_polygon")){
+      const layer=str(child(fill,"layer"),1)||str(child(zone,"layer"),1);
+      if(!/^(F|B|In\d+)\.Cu$/.test(layer))continue;
+      const points=children(child(fill,"pts"),"xy").map(point).map(convert);
+      if(points.length>=3)board.copperZones!.push({layer,net,points});
+    }
+  }
   // KiCad's (layers ...) table gives physical copper order, including unused layers.
-  const layerEntries = child(root, "layers").filter(Array.isArray) as Node[];
-  const declaredCopper = layerEntries.map(entry => str(entry, 1)).filter(layer => /^(F\.Cu|B\.Cu|In\d+\.Cu)$/.test(layer));
-  if (declaredCopper.length) board.copperStack = [...new Set(declaredCopper)];
   board.availableLayers = Array.from(new Set([
     ...declaredCopper,
+    ...board.copperZones!.map(z=>z.layer),
     ...board.segments.map(segment => segment.layer).filter((layer): layer is string => !!layer && layer !== "Edge.Cuts"),
   ]));
   board.outline=largestClosedContour(board.outlineSegments!.flatMap(e=>[{x:e.x1,y:e.y1},{x:e.x2,y:e.y2}]));

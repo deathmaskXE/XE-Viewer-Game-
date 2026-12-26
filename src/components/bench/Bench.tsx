@@ -27,7 +27,8 @@ import { NexusViewer } from "@/components/bench/NexusViewer";
 import { DiagramPane } from "@/components/bench/DiagramPane";
 import { FolderGallery } from "@/components/bench/FolderGallery";
 import { TranslationPanel } from "@/components/bench/TranslationPanel";
-import { Viewport, type ViewportHandle, DEFAULT_BOARD_LAYERS, BOARD_LAYER_KEYS, BOARD_LAYER_NAMES, layerKey, type BoardLayerState, type BoardLayer } from "@/components/bench/Viewport";
+import { Viewport, type ViewportHandle } from "@/components/bench/Viewport";
+import { DEFAULT_BOARD_LAYERS, BOARD_LAYER_NAMES, TRACE_COLORS, ROLE_LABEL, defaultLayerVisible, getLayerRows, type BoardLayer, type BoardLayerState, type CopperRole, type LayerAssignments } from "@/lib/board/layers";
 import { prepare } from "@/lib/board/geometry";
 import { UNIT_PRESETS } from "@/lib/board/units";
 import type { Side } from "@/lib/board/types";
@@ -87,36 +88,53 @@ export function Bench() {
   const [syncLayers, setSyncLayers] = useState(false);
   const [frontLayers, setFrontLayers] = useState<BoardLayerState>({...DEFAULT_BOARD_LAYERS});
   const [rearLayers, setRearLayers] = useState<BoardLayerState>({...DEFAULT_BOARD_LAYERS});
+  const layerAssignments:LayerAssignments=project?.layerAssignments??{};
+  const assignLayer=useBench(state=>state.assignLayer);
+  useEffect(()=>{setFrontLayers({...DEFAULT_BOARD_LAYERS});setRearLayers({...DEFAULT_BOARD_LAYERS});},[project?.id]);
   const setBoardLayer = (face: "front" | "rear", key: BoardLayer, value: boolean) => {
     if (syncLayers) { setFrontLayers(p => ({...p,[key]:value})); setRearLayers(p => ({...p,[key]:value})); }
     else if (face === "front") setFrontLayers(p => ({...p,[key]:value}));
     else setRearLayers(p => ({...p,[key]:value}));
   };
   const layerControls = (face: "front" | "rear") => {
-    const available = board?.availableLayers ?? [];
-    const dynamic = [...new Set(available.map(layerKey))].filter(key => !BOARD_LAYER_KEYS.includes(key));
-    dynamic.sort((a,b) => {
-      const ai = /^inner(\d+)$/.exec(a), bi = /^inner(\d+)$/.exec(b);
-      return ai && bi ? Number(ai[1])-Number(bi[1]) : ai ? -1 : bi ? 1 : a.localeCompare(b);
-    });
-    // Use physical stack metadata when known. Unknown layers stay separate;
-    // never assign them an invented INNER position.
-    const availableKeys = new Set(available.map(layerKey));
-    const sourceStack = board?.copperStack?.map(layerKey) ?? [];
-    const knownStack = [...new Set(sourceStack)].filter(key => availableKeys.has(key));
-    const fallback: BoardLayer[] = ["topCopper", ...dynamic.filter(key => /^inner\d+$/.test(key)), "bottomCopper"];
-    const orderedCopper: BoardLayer[] = (knownStack.length ? knownStack : fallback).filter(key => availableKeys.has(key) || key === "topCopper" || key === "bottomCopper");
-    if (face === "rear" && board?.format !== "XZZ") orderedCopper.reverse();
-    const extras = dynamic.filter(key => !/^inner\d+$/.test(key) && !orderedCopper.includes(key));
-    const keys: BoardLayer[] = [
-      ...orderedCopper,
-      ...((face === "front" ? ["topSilk", "bottomSilk"] : ["bottomSilk", "topSilk"]) as BoardLayer[]),
-      "components", "pads", "vias", "outline", ...extras,
-    ];
-    const state = face === "front" ? frontLayers : rearLayers;
+    if(!board)return null;
+    const view=face==="front"?"top":"bottom";
+    const rows=getLayerRows(board,layerAssignments,view).filter(r=>r.key!=="outline");
+    const routing=rows.filter(r=>r.role!=="graphic");
+    const graphics=rows.filter(r=>r.role==="graphic");
+    const state=face==="front"?frontLayers:rearLayers;
+    const count=routing.filter(r=>r.role==="inner").length;
+    const uncertain=routing.filter(r=>r.role==="unknown");
+    const hasGeometry=routing.some(r=>r.segments+r.zones>0);
+    const preset=(which:"top"|"bottom"|"inner"|"all")=>{
+      const patch=Object.fromEntries(routing.map(r=>[r.key,which==="all"||r.role===which]));
+      if(syncLayers){setFrontLayers(p=>({...p,...patch}));setRearLayers(p=>({...p,...patch}));}
+      else if(face==="front")setFrontLayers(p=>({...p,...patch}));else setRearLayers(p=>({...p,...patch}));
+    };
+    const check=(key:BoardLayer,label:string)=> <label key={key} className="inline-flex items-center gap-1.5"><input type="checkbox" checked={state[key]!==false} onChange={e=>setBoardLayer(face,key,e.target.checked)}/>{label}</label>;
     return <details className="border-b border-border bg-bg-elevated px-2 py-1 text-xs" open>
-      <summary className="cursor-pointer font-semibold">☷ CAPAS · {face === "front" ? "TOP → BOTTOM" : "BOTTOM → TOP"} ({orderedCopper.filter(k=>k.startsWith("inner")).length} INNER)</summary>
-      <div className="flex flex-wrap gap-x-3 gap-y-2 py-2">{keys.map(key => <label key={key} className="inline-flex items-center gap-1"><input type="checkbox" checked={state[key] !== false} onChange={e => setBoardLayer(face,key,e.target.checked)} />{(board?.format === "XZZ" && key === "topCopper" ? "CAPA 1 (TOP)" : key.startsWith("source:XZZ.Cu.") ? `CAPA ${key.split(".").at(-1)}` : undefined) ?? BOARD_LAYER_NAMES[key] ?? (key.startsWith("inner") ? `INNER ${key.slice(5)}` : key.replace(/^source:/,"CAPA "))}</label>)}</div>
+      <summary className="cursor-pointer font-semibold">☷ CAPAS · {face==="front"?"TOP → BOTTOM":"BOTTOM → TOP"} {count>0?` · ${count} internas`:""}</summary>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 pt-2" aria-label="Leyenda de cobre">
+        {(["top","bottom","inner","unknown"] as const).map(role=><span key={role} className="inline-flex items-center gap-1 text-muted"><span className="inline-block size-2.5 rounded-sm border border-white/25" style={{background:TRACE_COLORS[role]}}/>{ROLE_LABEL[role]}</span>)}
+      </div>
+      {hasGeometry?<div className="flex flex-wrap items-center gap-1 py-2">
+        {(["all","top","bottom","inner"] as const).map(role=><Button key={role} size="sm" variant="quiet" className="h-7 px-2 text-xs" onClick={()=>preset(role)}>{role==="all"?"Todas":role==="top"?"Solo frontal":role==="bottom"?"Solo trasera":"Solo internas"}</Button>)}
+      </div>:<p className="py-2 text-muted">Este archivo no trae geometría de pistas recuperada. No se dibujan pistas a partir de pines o nets.</p>}
+      {routing.length>0&&<div className="flex max-h-36 flex-wrap items-start gap-1.5 overflow-auto pb-2">
+        {routing.map(row=><div key={row.key} className="flex max-w-full items-center gap-1.5 rounded border border-border bg-bg px-2 py-1">
+          <label className="inline-flex items-center gap-1.5" title={`${row.source??"Sin capa explícita"} · ${row.segments} segmentos · ${row.zones} polígonos`}>
+            <input type="checkbox" aria-label={`Mostrar ${row.label}`} checked={state[row.key]??defaultLayerVisible(row.role,view,row.key)} onChange={e=>setBoardLayer(face,row.key,e.target.checked)}/>
+            <span className="size-2.5 shrink-0 rounded-sm" style={{background:TRACE_COLORS[row.role]}}/>
+            <span>{row.label}</span><span className="text-muted">{row.segments}{row.zones?` + ${row.zones} z`:""}</span>
+          </label>
+          {row.assignable&&row.source&&<select aria-label={`Asignar ${row.label}`} title="Confirma la posición física consultando el boardview original; se guarda para este proyecto." className="max-w-[105px] rounded border border-border bg-bg-elevated px-1 py-0.5 text-xs" value={row.manual?row.role:""} onChange={e=>void assignLayer(row.source!,e.target.value?e.target.value as CopperRole:null)}><option value="">Confirmar</option><option value="top">Frontal</option><option value="bottom">Trasera</option><option value="inner">Interna</option></select>}
+        </div>)}
+      </div>}
+      {uncertain.length>0&&<p className="pb-2 text-amber-200">{uncertain.length} capa(s) sin posición física verificada. Gris, hasta confirmarlas con el archivo original.</p>}
+      <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-border pt-2 pb-1">
+        {(["components","pads","vias","outline","zones"] as BoardLayer[]).filter(k=>k!=="zones"||Boolean(board.copperZones?.length)).map(k=>check(k,BOARD_LAYER_NAMES[k]))}
+        {graphics.map(row=><label key={row.key} className="inline-flex items-center gap-1"><input type="checkbox" checked={state[row.key]??defaultLayerVisible(row.role,view,row.key)} onChange={e=>setBoardLayer(face,row.key,e.target.checked)}/>{row.label}</label>)}
+      </div>
     </details>;
   };
   const mirror = useBench((state) => state.mirror);
@@ -169,10 +187,10 @@ export function Bench() {
   const [dragging, setDragging] = useState(false);
   const [viewer, setViewer] = useState<"xe" | "nexus" | "3d">("xe");
   const [nexusOpened, setNexusOpened] = useState(false);
-  const openPcb1914 = async (entry: Pcb1914, reference: string) => {
+  const openPcb1914 = async (entry: Pcb1914, reference: string, net: string) => {
     const name = entry.file + ".kicad_pcb";
     const base = import.meta.env.BASE_URL + "models/xbox1914/";
-    const existing = useBench.getState().projects.find(p => p.sourceName === name && p.board?.format === "KiCad");
+    const existing = useBench.getState().projects.find(p => p.sourceName === name && p.board?.format === "KiCad" && !!p.board.copperHeightsMm);
     if (existing) await activate(existing.id);
     else {
       const [pcb, pdf] = await Promise.all([fetch(base + name), fetch(base + entry.pdf)]);
@@ -184,6 +202,7 @@ export function Bench() {
     if (current?.sourceName !== name) throw new Error("No pude abrir la placa 2D.");
     const idx = current.board?.parts.findIndex(p => p.name === reference) ?? -1;
     if (idx >= 0) { state.setSide(current.board?.parts[idx].side === "bottom" ? "bottom" : "top");state.selectPart(idx,true); }
+    if(net)state.selectNet(net);
     setViewer("xe");
   };
   const [readingFolder, setReadingFolder] = useState(false);
@@ -400,7 +419,7 @@ export function Bench() {
           event.target.value = "";
         }}
       />
-      <div className="xe-brand-banner">
+      <div className={"xe-brand-banner"+(viewer==="3d"?" xe-brand-compact":"")}>
         <h1 className="xe-neon-title">XE VIEWER</h1>
         <div className="xe-brand-tabs" role="tablist" aria-label="Elegir visor">
           <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "xe"} variant={viewer === "xe" ? "primary" : "ghost"} onClick={() => setViewer("xe")}>XE VIEWER</Button>
@@ -476,7 +495,7 @@ export function Bench() {
         </details>
         {boardTools ? <>
         <Button variant="quiet" disabled={importing} onClick={() => compareRef.current?.click()}>Comparar diagrama</Button>
-        {board && rearOpen ? <Button variant={syncLayers ? "primary" : "quiet"} aria-pressed={syncLayers} onClick={() => { if (!syncLayers) setRearLayers({...frontLayers}); setSyncLayers(!syncLayers); }}>{syncLayers ? "🔗 Capas sincronizadas" : "🔓 Capas independientes"}</Button> : null}
+        {board && rearOpen ? <Button variant={syncLayers ? "primary" : "quiet"} aria-pressed={syncLayers} onClick={() => { if (!syncLayers && board) { const values={...frontLayers,...Object.fromEntries(getLayerRows(board,layerAssignments,"top").map(r=>[r.key,frontLayers[r.key]??defaultLayerVisible(r.role,"top",r.key)]))};setFrontLayers(values);setRearLayers(values); } setSyncLayers(!syncLayers); }}>{syncLayers ? "🔗 Capas sincronizadas" : "🔓 Capas independientes"}</Button> : null}
         <Button variant={rearOpen ? "primary" : "quiet"} aria-pressed={rearOpen} onClick={() => setSide(rearOpen ? "top" : "both")}>Dos caras</Button>
         <div className="flex rounded-panel border border-border p-1">
           {(
@@ -652,7 +671,7 @@ export function Bench() {
                 <p>Placa: KiCad (.kicad_pcb y .kicad_mod), .bin con contenido compatible, .brd (con o sin cifra de OpenBoardView), BRD2, .bvr, .pcb de XinZhiZao, GenCAD, ASCII de Altium, CSV y JSON.</p>
                 <p>Una imagen abierta sola se muestra como documento. Si eliges una placa y una imagen juntas, la imagen se alinea como overlay. También abre PDF, SVG y Photoshop (.psd, .psb).</p>
                 <p>Abrir carpeta muestra sus imágenes y PDF como una galería, incluso dentro de subcarpetas. No requiere ZIP.</p>
-                <p>Toca una pista o un pin: toda esa red se marca en blanco con borde azul neón. En un Photoshop, abre el panel de la derecha para ver y ocultar capas.</p>
+                <p>Toca una pista o un pin: la red se resalta conservando el color de su capa física. En un Photoshop, abre el panel de la derecha para ver y ocultar capas.</p>
                 <p>Rueda zoom. Arrastrar mueve. F encuadra. 1 2 3 cambian de cara. M espejo. N navegar, V mover overlay, C medir. / buscar.</p>
               </div>
             </details>
@@ -672,10 +691,11 @@ export function Bench() {
                 />
               ) : ready ? (
                 <section className="flex min-w-0 flex-1 flex-col">
-                {board ? layerControls("front") : null}
+                {board ? layerControls(side==="bottom"?"rear":"front") : null}
                 {board && rearOpen ? <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Frontal · rojo</h2> : null}
                 <Viewport
-                  layers={frontLayers}
+                  layers={side==="bottom"?rearLayers:frontLayers}
+                  layerAssignments={layerAssignments}
                   ref={viewRef}
                   syncedZoom={rearOpen ? syncedZoom : null}
                   syncedPan={rearOpen ? panSync : null}
@@ -699,7 +719,7 @@ export function Bench() {
               {rearOpen && board ? <section className="flex min-w-0 flex-1 flex-col border-l border-border bg-bg-elevated">
                 <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Inferior · cyan</h2>
                 {layerControls("rear")}
-                {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={rearLayers} syncedZoom={syncedZoom} onZoomSync={syncZoom} syncedPan={panSync} panSource="rear" onPanSync={(dx,dy) => setPanSync({dx,dy,source:"rear",token:Date.now()+Math.random()})} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} marker={boardCursor} onCursor={setBoardCursor} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
+                {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={rearLayers} layerAssignments={layerAssignments} syncedZoom={syncedZoom} onZoomSync={syncZoom} syncedPan={panSync} panSource="rear" onPanSync={(dx,dy) => setPanSync({dx,dy,source:"rear",token:Date.now()+Math.random()})} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} marker={boardCursor} onCursor={setBoardCursor} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
               </section> : null}
               {!board && ready && !project?.folder && (project?.overlays.length ?? 0) === 0 && (project?.diagrams.length ?? 0) === 0 ? (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center">

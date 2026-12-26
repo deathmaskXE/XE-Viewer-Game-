@@ -8,6 +8,9 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { Button } from "@/components/ui/button";
 import { parseKicad } from "@/lib/board/kicad";
 import type { Board } from "@/lib/board/types";
+import { netGeometry, pickSurfaceNet } from "@/lib/board/route3d";
+import { layerRole, TRACE_COLORS } from "@/lib/board/layers";
+import { prepareBoardSkin, makeRoute } from "./pcb3d-geometry";
 
 const ROOT = import.meta.env.BASE_URL + "models/xbox1914/";
 export const PCB_1914 = [
@@ -17,7 +20,7 @@ export const PCB_1914 = [
 ] as const;
 export type Pcb1914 = typeof PCB_1914[number];
 const referencePattern = /^[A-Za-z]+\??[0-9]+[A-Za-z0-9_.-]*$/;
-type Actions = { view: (v: "top" | "bottom" | "iso") => void; zoom: (v:number) => void; select: (ref:string, focus?:boolean) => void; components: (show:boolean)=>void; };
+type Actions = { view: (v: "top" | "bottom" | "iso") => void; zoom: (v:number) => void; select: (ref:string, focus?:boolean) => void; components: (show:boolean)=>void; route:(board:Board|null,net:string,layers:Set<string>,xray:boolean)=>void; };
 function releaseModel(scene: THREE.Object3D) {
   const geometries = new Set<THREE.BufferGeometry>(), materials = new Set<THREE.Material>(), textures = new Set<THREE.Texture>();
   scene.traverse(o => {
@@ -55,7 +58,7 @@ function batchStatic(root: THREE.Object3D, components: Set<THREE.Object3D>) {
     for(const m of group)m.removeFromParent();
   }
 }
-export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:string) => Promise<void>}) {
+export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:string, net:string) => Promise<void>}) {
   const [entry,setEntry] = useState<Pcb1914>(PCB_1914[0]);
   const [local,setLocal] = useState<File|null>(null);
   const [board,setBoard] = useState<Board|null>(null);
@@ -67,6 +70,17 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
   const [error,setError] = useState("");
   const [status,setStatus] = useState("");
   const [busy,setBusy] = useState(false);
+  const [net,setNet]=useState("");
+  const [netQuery,setNetQuery]=useState("");
+  const [xray,setXray]=useState(false);
+  const [layerFilters,setLayerFilters]=useState<Set<string>>(new Set(["F.Cu","B.Cu","In1.Cu","In2.Cu"]));
+  const [skinReady,setSkinReady]=useState(false);
+  const boardRef=useRef(board);boardRef.current=board;
+  const alignedRef=useRef(false);
+  const [aligned,setAligned]=useState(false);
+  const chooseNet=(value:string)=>{setNet(value);if(value)setXray(true);};
+  const routeState=useRef({board,net,layerFilters,xray});routeState.current={board,net,layerFilters,xray};
+  useEffect(()=>{if(!loading)actions.current?.route(board,net,layerFilters,xray);},[board,net,layerFilters,xray,loading,skinReady]);
   const host = useRef<HTMLDivElement>(null);
   const picker=useRef<HTMLInputElement>(null);
   const actions=useRef<Actions|null>(null);
@@ -79,10 +93,10 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
   },[entry,local]);
   useEffect(()=>{
     const el=host.current;if(!el)return;
-    setLoading(true);setError("");setRefs([]);setSelected("");setShowComponents(true);setQuery("");setStatus("");
+    setLoading(true);setError("");setRefs([]);setSelected("");setShowComponents(true);setQuery("");setStatus("");setNet("");setNetQuery("");setXray(false);setSkinReady(false);alignedRef.current=false;setAligned(false);setLayerFilters(new Set(["F.Cu","B.Cu","In1.Cu","In2.Cu"]));
     let renderer:THREE.WebGLRenderer;
     try { renderer=new THREE.WebGLRenderer({antialias:true,alpha:false}); } catch {setLoading(false);setError("WebGL no está disponible. Activa la aceleración gráfica del navegador.");return;}
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));renderer.setClearColor(0x101820);renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=.95;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));renderer.setClearColor(0x101820);renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=.82;
     renderer.domElement.style.cssText="width:100%;height:100%;display:block;touch-action:none";
     renderer.domElement.setAttribute("aria-label","Modelo 3D PCB interactivo");
     el.appendChild(renderer.domElement);
@@ -90,32 +104,50 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
     const light=new THREE.HemisphereLight(0xffffff,0x67788c,1.15);scene.add(light);
     const key=new THREE.DirectionalLight(0xffffff,1.6);key.position.set(2,5,3);scene.add(key);
     const fill=new THREE.DirectionalLight(0xc5e3ff,.85);fill.position.set(-3,-4,-2);scene.add(fill);
-    const pmrem=new THREE.PMREMGenerator(renderer);const room=new RoomEnvironment();const env=pmrem.fromScene(room,.04);scene.environment=env.texture;scene.environmentIntensity=.65;room.dispose();pmrem.dispose();
+    const pmrem=new THREE.PMREMGenerator(renderer);const room=new RoomEnvironment();const env=pmrem.fromScene(room,.04);scene.environment=env.texture;scene.environmentIntensity=.8;room.dispose();pmrem.dispose();
     const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.dampingFactor=.1;
     let dirty=true;
     let stopped=false,frame=0,model:THREE.Object3D|null=null,bounds:THREE.Box3|null=null,radius=1, highlight:THREE.BoxHelper|null=null;
     const componentMap=new Map<string,THREE.Object3D>();
+    let skin:Awaited<ReturnType<typeof prepareBoardSkin>>|null=null,route:THREE.Group|null=null;
+    const checkAlignment=(b:Board)=>{
+      let matched=0,checked=0;
+      for(const p of b.parts){const o=componentMap.get(p.name);if(!o||!p.center)continue;checked++;const pos=o.getWorldPosition(new THREE.Vector3());if(Math.hypot(pos.x-p.center.x/b.unitsPerMm/1000,pos.z+p.center.y/b.unitsPerMm/1000)<.00012)matched++;}
+      return checked>=3&&matched/checked>=.7;
+    };
+    const updateRoute=(b:Board|null,net:string,layers:Set<string>,xray:boolean)=>{
+      if(route){scene.remove(route);releaseModel(route);route=null;}
+      alignedRef.current=!!b&&!!model&&!local&&!!skin&&!!b.copperHeightsMm&&checkAlignment(b);
+      setAligned(alignedRef.current);skin?.xray(alignedRef.current&&xray);
+      if(alignedRef.current&&b&&net){route=makeRoute(b,net,layers,xray);scene.add(route);}
+      dirty=true;
+    };
     const resize=()=>{const w=el.clientWidth,h=el.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();dirty=true;};
     controls.addEventListener("change",()=>{dirty=true;});
     const observer=new ResizeObserver(resize);observer.observe(el);resize();
     const fit=(v:"top"|"bottom"|"iso")=>{
       if(!bounds)return;
       dirty=true;controls.target.copy(bounds.getCenter(new THREE.Vector3()));
-      const distance=radius*2.2/Math.min(1,camera.aspect||1);
-      const direction=v==="top"?new THREE.Vector3(0,1,.0001):v==="bottom"?new THREE.Vector3(0,-1,.0001):new THREE.Vector3(.65,.85,1).normalize();
-      camera.position.copy(controls.target).addScaledVector(direction,distance);camera.near=Math.max(radius*.0001,.000001);camera.far=radius*100;camera.updateProjectionMatrix();
+      const distance=radius*1.95/Math.min(1,camera.aspect||1);
+      const direction=v==="top"?new THREE.Vector3(0,1,.0001):v==="bottom"?new THREE.Vector3(0,-1,-.0001):new THREE.Vector3(.35,1,.72).normalize();
+      camera.position.copy(controls.target).addScaledVector(direction,distance);camera.near=Math.max(radius*.005,.00001);camera.far=radius*40;camera.updateProjectionMatrix();
       controls.minDistance=radius*.02;controls.maxDistance=radius*30;controls.update();
     };
     const pick=(ref:string,focus=false)=>{
       dirty=true;
       if(highlight){scene.remove(highlight);highlight.geometry.dispose();(highlight.material as THREE.Material).dispose();highlight=null;}
       const object=componentMap.get(ref);
-      setSelected(object&&object.visible?ref:"");
+      setSelected(ref);
+      if(ref){
+        const b=boardRef.current,idx=b?.parts.findIndex(p=>p.name===ref)??-1;
+        const networks=new Set(b?.pins.filter(p=>p.part===idx&&p.net).map(p=>p.net)??[]);
+        setNet(networks.size===1?[...networks][0]:"");if(networks.size===1)setXray(true);
+      }
       if(!object||!object.visible)return;
       highlight=new THREE.BoxHelper(object,0x55f6ff);highlight.material.depthTest=false;highlight.renderOrder=999;scene.add(highlight);
       if(focus){const b=new THREE.Box3().setFromObject(object);const center=b.getCenter(new THREE.Vector3());const size=b.getSize(new THREE.Vector3()).length();const dir=camera.position.clone().sub(controls.target).normalize();controls.target.copy(center);camera.position.copy(center).addScaledVector(dir,Math.max(size*3,radius*.12));controls.update();}
     };
-    actions.current={view:fit,zoom:f=>{dirty=true;camera.position.sub(controls.target).multiplyScalar(f).add(controls.target);controls.update();},select:pick,components:show=>{dirty=true;for(const o of componentMap.values())o.visible=show;if(!show)pick("");}};
+    actions.current={view:fit,zoom:f=>{dirty=true;camera.position.sub(controls.target).multiplyScalar(f).add(controls.target);controls.update();},select:pick,components:show=>{dirty=true;for(const o of componentMap.values())o.visible=show;if(!show)pick("");},route:updateRoute};
     const pointer=new THREE.Vector2(),ray=new THREE.Raycaster();let start=[0,0];
     const down=(e:PointerEvent)=>{start=[e.clientX,e.clientY];};
     const up=(e:PointerEvent)=>{
@@ -129,7 +161,18 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
         if(ref){pick(ref);return;}
         break;
       }
-      pick("");
+      const b=boardRef.current;
+      if(b&&alignedRef.current&&skin){
+        const layer=camera.position.y>skin.bounds.getCenter(new THREE.Vector3()).y?"F.Cu":"B.Cu";
+        const planeY=layer==="F.Cu"?skin.bounds.max.y+.000051:skin.bounds.min.y-.000051;
+        const p=ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-planeY),new THREE.Vector3());
+        if(p){
+          const tolerance=Math.min(.32,Math.max(.045,camera.position.distanceTo(p)*2*Math.tan(camera.fov*Math.PI/360)/rect.height*4*1000))*b.unitsPerMm;
+          const result=pickSurfaceNet(b,layer,p.x*1000*b.unitsPerMm,-p.z*1000*b.unitsPerMm,tolerance);
+          if(result){pick(result.reference);setNet(result.net);setXray(true);return;}
+        }
+      }
+      pick("");setNet("");
     };
     renderer.domElement.addEventListener("pointerdown",down);renderer.domElement.addEventListener("pointerup",up);
     const url=local?URL.createObjectURL(local):ROOT+entry.file+".glb";
@@ -139,36 +182,27 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
       model.traverse(o=>{if(referencePattern.test(o.name)&&!componentMap.has(o.name))componentMap.set(o.name,o);});
       if(!local){
         batchStatic(model,new Set(componentMap.values()));
-        // Match the supplied KiCad green soldermask view. Appearance only;
-        // all component positions, pads and PCB geometry remain as exported.
-        const maskMaterials=new Set<THREE.Material>();
-        const silkMaterials=new Set<THREE.Material>();
-        model.traverse(o=>{
-          if(!(o instanceof THREE.Mesh)||Array.isArray(o.material)||!(o.material instanceof THREE.MeshStandardMaterial))return;
-          const m=o.material,c=m.color;
-          if(m.transparent&&Math.abs(m.opacity-.83)<.02&&c.g>c.r&&c.g>c.b)maskMaterials.add(m);
-          if(m.transparent&&Math.abs(m.opacity-.9)<.02&&c.r>.95&&c.g>.95&&c.b>.95)silkMaterials.add(m);
-        });
-        for(const m of maskMaterials){const a=m as THREE.MeshStandardMaterial;a.color.setHex(0x315429);a.opacity=.95;a.depthWrite=true;}
-        model.traverse(o=>{
-          if(o instanceof THREE.Mesh&&!Array.isArray(o.material)){
-            if(maskMaterials.has(o.material))o.renderOrder=1;
-            if(silkMaterials.has(o.material))o.renderOrder=2;
-          }
-        });
+        void prepareBoardSkin(model,new Set(componentMap.values()),ROOT,entry.file).then(result=>{
+          if(stopped){releaseModel(result.skin);return;}
+          skin=result;scene.add(skin.skin);setSkinReady(true);
+          const r=routeState.current;updateRoute(r.board,r.net,r.layerFilters,r.xray);
+        }).catch(()=>{if(!stopped)setStatus("Superficies no disponibles");}).finally(()=>{if(!stopped)setLoading(false);});
       }
       bounds=new THREE.Box3().setFromObject(model);
       if(bounds.isEmpty()){setError("El archivo no contiene geometría 3D visible.");setLoading(false);return;}
       radius=Math.max(bounds.getSize(new THREE.Vector3()).length()/2,.00001);
       setRefs([...componentMap.keys()].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})));
-      fit("iso");dirty=true;setLoading(false);
+      fit("iso");dirty=true;if(local)setLoading(false);
     },p=>{if(!stopped&&p.total)setStatus(Math.round(p.loaded/p.total*100)+"%");},e=>{if(!stopped){setError("No se pudo abrir el modelo GLB. "+(e instanceof Error?e.message:"Comprueba el archivo y vuelve a intentar."));setLoading(false);}});
     const animate=()=>{if(stopped)return;frame=requestAnimationFrame(animate);const moved=controls.update();if(moved||dirty){renderer.render(scene,camera);dirty=false;}};animate();
-    return ()=>{stopped=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();renderer.domElement.removeEventListener("pointerdown",down);renderer.domElement.removeEventListener("pointerup",up);if(highlight){highlight.geometry.dispose();(highlight.material as THREE.Material).dispose();}if(model)releaseModel(model);env.dispose();renderer.dispose();renderer.domElement.remove();if(local)URL.revokeObjectURL(url);actions.current=null;};
+    return ()=>{stopped=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();renderer.domElement.removeEventListener("pointerdown",down);renderer.domElement.removeEventListener("pointerup",up);if(highlight){highlight.geometry.dispose();(highlight.material as THREE.Material).dispose();}if(route)releaseModel(route);if(skin)releaseModel(skin.skin);if(model)releaseModel(model);env.dispose();renderer.dispose();renderer.domElement.remove();if(local)URL.revokeObjectURL(url);actions.current=null;};
   },[entry,local]);
   const component=board?.parts.find(p=>p.name===selected);
   const pins=component&&board?board.pins.filter(p=>p.part===board.parts.indexOf(component)):[];
-  const openBoard=async()=>{setBusy(true);try{await onBoard(entry,selected);}catch(e){setError(e instanceof Error?e.message:"No se pudo abrir el boardview.");}finally{setBusy(false);}};
+  const networks=board?[...new Set([...board.pins.map(p=>p.net),...board.segments.map(s=>s.net??""),...(board.copperZones??[]).map(z=>z.net??"")].filter(Boolean))].sort():[];
+  const geometry=board&&net?netGeometry(board,net):null;
+  const diagnostic=!!board?.copperHeightsMm&&skinReady&&!local&&aligned;
+  const openBoard=async()=>{setBusy(true);try{await onBoard(entry,selected,net);}catch(e){setError(e instanceof Error?e.message:"No se pudo abrir el boardview.");}finally{setBusy(false);}};
   return <section className="flex min-h-0 flex-1 flex-col bg-bg" aria-label="XE PCB VIEWER 3D PRO">
     <header className="flex flex-wrap items-center gap-2 border-b border-border bg-bg-elevated px-3 py-2">
       <div className="mr-2"><h2 className="flex items-center gap-2 text-base font-semibold"><Box className="size-5 text-cyan-300"/> XE PCB VIEWER 3D PRO</h2><p className="text-xs text-muted">Xbox Series · 1914 / modelos GLB</p></div>
@@ -186,11 +220,12 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
           <Button size="sm" variant="quiet" aria-label="Acercar" disabled={loading||!!error} onClick={()=>actions.current?.zoom(.75)}><ZoomIn className="size-4"/></Button>
           <Button size="sm" variant="quiet" aria-label="Alejar" disabled={loading||!!error} onClick={()=>actions.current?.zoom(1.33)}><ZoomOut className="size-4"/></Button>
           <Button size="sm" variant="quiet" disabled={loading||!refs.length} aria-pressed={showComponents} onClick={()=>{actions.current?.components(!showComponents);setShowComponents(!showComponents);}}>{showComponents?"Ocultar componentes":"Mostrar componentes"}</Button>
+          {!local&&<Button size="sm" variant={xray?"primary":"quiet"} disabled={!diagnostic} aria-pressed={xray} onClick={()=>setXray(!xray)}>Rayos X</Button>}
           <Button size="sm" variant="quiet" aria-label="Pantalla completa" onClick={()=>{if(document.fullscreenElement)void document.exitFullscreen();else void host.current?.parentElement?.requestFullscreen();}}><Maximize2 className="size-4"/></Button>
         </div>
         <div ref={host} className="min-h-0 flex-1 bg-[#101820]"/>
         {(loading||error)&&<div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6"><div className="max-w-md rounded-xl border border-border bg-bg-elevated p-5 text-center shadow-xl" role={error?"alert":"status"}>{error||"Cargando geometría 3D… "+status}</div></div>}
-        <footer className="border-t border-border bg-bg-elevated px-3 py-2 text-xs text-muted">Arrastrar: rotar · Rueda: zoom · Botón derecho: desplazar · Clic: seleccionar componente</footer>
+        <footer className="border-t border-border bg-bg-elevated px-3 py-2 text-xs text-muted">Arrastrar: rotar · Rueda: zoom · Botón derecho: desplazar · Clic: componente, pad o pista · Rayos X: ver capas ocultas</footer>
       </div>
       <aside className="flex max-h-[40vh] w-full shrink-0 flex-col overflow-y-auto border-t border-border bg-bg-elevated md:max-h-none md:w-[300px] md:border-l md:border-t-0">
         <div className="border-b border-border p-3">
@@ -198,13 +233,21 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
           {!local&&<a href={ROOT+entry.pdf} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sm text-cyan-300 underline">Abrir esquemático PDF</a>}
           {!local&&board&&<p className="mt-1 text-xs text-muted">{board.parts.length} huellas en PCB · las huellas sin modelo 3D no se reconstruyen. <a className="text-cyan-300 underline" href={ROOT+"COBERTURA.md"} target="_blank" rel="noreferrer">Cobertura</a></p>}
         </div>
+        {!local&&<div className="border-b border-border p-3 space-y-2">
+          <div className="flex items-center justify-between"><h3 className="font-semibold text-cyan-300">Seguimiento de red</h3>{net&&<button className="text-xs text-muted hover:text-white" onClick={()=>{setNet("");setXray(false);}}>Limpiar</button>}</div>
+          <p className="text-xs text-muted">{diagnostic?"Coordenadas y capas del KiCad original":loading?"Validando modelo…":"Seguimiento no disponible: alineación o capas sin confirmar."}</p>
+          <input className="w-full rounded border border-border bg-bg p-2 text-xs" aria-label="Buscar red" placeholder="Buscar señal, GND, VCC…" value={netQuery} onChange={e=>setNetQuery(e.target.value)} />
+          <select aria-label="Seleccionar red" className="w-full rounded border border-border bg-bg p-2 text-xs" disabled={!diagnostic} value={net} onChange={e=>chooseNet(e.target.value)}><option value="">Selecciona una red</option>{net&&!net.toLowerCase().includes(netQuery.toLowerCase())&&<option value={net}>{net}</option>}{networks.filter(n=>n.toLowerCase().includes(netQuery.toLowerCase())).map(n=><option key={n} value={n}>{n}</option>)}</select>
+          <div className="grid grid-cols-2 gap-1">{(board?.copperStack??[]).map(l=><button key={l} aria-pressed={layerFilters.has(l)} onClick={()=>setLayerFilters(prev=>{const next=new Set(prev);if(next.has(l))next.delete(l);else next.add(l);return next;})} className={"flex items-center gap-1 rounded border px-2 py-1 text-xs "+(layerFilters.has(l)?"border-border bg-bg":"border-transparent opacity-40")}><span className="size-2 rounded-full" style={{background:TRACE_COLORS[layerRole(board!,l)]}}/>{l} {board?.layerAliases?.[l]||({ "F.Cu":"TOP","B.Cu":"BOTTOM"} as Record<string,string>)[l]}</button>)}</div>
+          {geometry&&<div className="rounded border border-cyan-400/25 bg-cyan-400/5 p-2"><p className="break-all font-mono text-xs text-cyan-200">{net}</p><p className="mt-1 text-xs text-muted">{geometry.segments.length} tramos · {geometry.vias.length} vías · {geometry.pins.length} pads · {geometry.zones.length} zonas</p><p className="mt-1 text-[11px] text-muted">Zonas: contorno de cobre registrado. Rayos X muestra las capas ocultas.</p></div>}
+        </div>}
         <div className="border-b border-border p-3"><label className="flex items-center gap-2 rounded-md border border-border bg-bg px-2 py-2"><Search className="size-4 text-muted"/><input className="min-w-0 flex-1 bg-transparent text-sm outline-none" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Buscar referencia…" aria-label="Buscar componente 3D"/></label>
-          <div className="mt-2 flex max-h-36 flex-wrap gap-1 overflow-auto">{refs.filter(r=>r.toLowerCase().includes(query.toLowerCase())).map(r=><button key={r} type="button" disabled={!showComponents} className={"rounded border px-2 py-1 font-mono text-xs "+(r===selected?"border-cyan-300 bg-cyan-400/20 text-cyan-100":"border-border bg-bg hover:border-cyan-400")} onClick={()=>actions.current?.select(r,true)}>{r}</button>)}</div>
+          <div className="mt-2 flex max-h-36 flex-wrap gap-1 overflow-auto">{(board?[...new Set([...refs,...board.parts.map(p=>p.name)])].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})):refs).filter(r=>r.toLowerCase().includes(query.toLowerCase())).map(r=><button key={r} type="button" className={"rounded border px-2 py-1 font-mono text-xs "+(r===selected?"border-cyan-300 bg-cyan-400/20 text-cyan-100":"border-border bg-bg hover:border-cyan-400")} onClick={()=>actions.current?.select(r,true)}>{r}</button>)}</div>
         </div>
         <div className="p-3"><h3 className="mb-2 flex items-center gap-2 font-semibold"><Crosshair className="size-4 text-cyan-300"/> {selected||"Componente"}</h3>
           {selected?<><p className="mb-2 text-sm text-muted">{component?.device||"Modelo GLB"}</p>{component&&<p className="mb-2 text-xs text-muted">{component.side==="bottom"?"Cara inferior":"Cara superior"} · {pins.length} terminales</p>}
-            {pins.length>0&&<div className="max-h-60 overflow-auto"><table className="w-full text-left text-xs"><thead><tr className="text-muted"><th className="py-1">Pin</th><th>Net</th></tr></thead><tbody>{pins.map((p,i)=><tr key={i} className="border-t border-border"><td className="py-1 pr-2 font-mono">{p.name}</td><td className="break-all">{p.net||"—"}</td></tr>)}</tbody></table></div>}
-            {!local&&<Button size="sm" variant="quiet" className="mt-3" disabled={busy} onClick={()=>void openBoard()}>Localizar en 2D</Button>}</>:<p className="text-sm text-muted">Selecciona una referencia de la lista o un componente en la placa.</p>}
+            {pins.length>0&&<div className="max-h-60 overflow-auto"><table className="w-full text-left text-xs"><thead><tr className="text-muted"><th className="py-1">Pin</th><th>Net</th></tr></thead><tbody>{pins.map((p,i)=><tr key={i} className={"border-t border-border "+(p.net&&p.net===net?"bg-cyan-400/15":"")}><td className="py-1 pr-2 font-mono">{p.name}</td><td className="break-all"><button className="w-full text-left hover:text-cyan-300" disabled={!p.net||!diagnostic} onClick={()=>chooseNet(p.net)}>{p.net||"—"}</button></td></tr>)}</tbody></table></div>}
+            {!local&&<Button size="sm" variant="quiet" className="mt-3" disabled={busy} onClick={()=>void openBoard()}>Localizar en 2D</Button>}</>:<p className="text-sm text-muted">Toca una pista o pin visible. Si seleccionas un componente, elige su terminal para seguir la red exacta.</p>}
         </div>
       </aside>
     </div>

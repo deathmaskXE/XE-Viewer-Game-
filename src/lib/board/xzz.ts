@@ -216,8 +216,7 @@ export function parseXzz(name: string, source: Uint8Array): Board {
     outlineSegments: outlinePoints.filter((_, index) => index % 2 === 0).map((a, index) => { const b = outlinePoints[index * 2 + 1]; return { x1: a.x, y1: a.y, x2: b.x, y2: b.y }; }),
     segments,
     availableLayers: [...new Set(segments.map(s => s.layer).filter((layer): layer is string => !!layer))],
-    // Observed routing IDs, not an inferred physical stack.
-    copperStack: ["F.Cu", ...Array.from({length:14}, (_, i) => `XZZ.Cu.${i+2}`)].filter(layer => segments.some(s => s.layer === layer)),
+    // Numeric record IDs remain in availableLayers, never a fabricated physical stack.
     parts,
     pins,
     nails: [],

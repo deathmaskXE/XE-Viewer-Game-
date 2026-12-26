@@ -22,6 +22,9 @@ export type BoardPin = {
   part: number;
   side: Side;
   name: string;
+  /** Copper layers and pad size explicitly present in the source. */
+  layers?: string[];
+  size?: BoardPoint;
 };
 
 export type BoardNail = {
@@ -30,6 +33,9 @@ export type BoardNail = {
   net: string;
   side: Side;
   probe: number;
+  /** Via start/end copper layers plus physical diameter, when supplied. */
+  layers?: string[];
+  diameter?: number;
 };
 
 export type BoardSegment = {
@@ -47,6 +53,8 @@ export type BoardSegment = {
   net?: string;
 };
 
+export type BoardCopperZone = { layer: string; net?: string; points: BoardPoint[] };
+
 export type Board = {
   name: string;
   format: string;
@@ -56,10 +64,16 @@ export type Board = {
   /** Boundary edges when the source does not provide a single closed polygon. */
   outlineSegments?: BoardSegment[];
   segments: BoardSegment[];
+  /** Filled copper polygons explicitly stored by the source; never inferred from a boundary. */
+  copperZones?: BoardCopperZone[];
   /** Source-defined layer names; empty for formats without layer geometry. */
   availableLayers?: string[];
   /** Ordered physical copper stack, only when supplied by the file format. */
   copperStack?: string[];
+  layerAliases?: Record<string,string>;
+  /** Copper center height in mm, relative to bare laminate bottom (KiCad GLB export convention). */
+  copperHeightsMm?: Record<string,number>;
+  copperThicknessMm?: Record<string,number>;
   parts: BoardPart[];
   pins: BoardPin[];
   nails: BoardNail[];

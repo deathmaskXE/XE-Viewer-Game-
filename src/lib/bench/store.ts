@@ -1,3 +1,4 @@
+import { layerRole, type CopperRole } from "@/lib/board/layers";
 import { schematicSvg } from "@/lib/board/kicad-schematic";
 import { create } from "zustand";
 import { prepare } from "@/lib/board/geometry";
@@ -55,6 +56,7 @@ type BenchState = {
   remove: (id: string) => Promise<void>;
   newEmpty: () => Promise<void>;
   setUnits: (unitsPerMm: number) => void;
+  assignLayer: (source: string, role: CopperRole | null) => Promise<void>;
   updateOverlay: (id: string, patch: Partial<OverlayRecord>) => void;
   removeOverlay: (id: string) => Promise<void>;
   removeDiagram: (id: string) => Promise<void>;
@@ -334,6 +336,19 @@ export const useBench = create<BenchState>((set, get) => ({
     await saveProject(project);
     set({ projects: [project, ...get().projects] });
     await get().activate(project.id);
+  },
+
+  assignLayer: async (source, role) => {
+    const {activeId,projects}=get();
+    const current=projects.find(p=>p.id===activeId);
+    if(!current?.board||layerRole(current.board,source,{})!=="unknown")return;
+    if(!current.board.segments.some(s=>s.layer===source)&&!current.board.availableLayers?.includes(source)&&!current.board.copperZones?.some(z=>z.layer===source))return;
+    const layerAssignments={...current.layerAssignments};
+    if(role)Object.defineProperty(layerAssignments,source,{value:role,enumerable:true,configurable:true,writable:true});
+    else delete layerAssignments[source];
+    const next={...current,layerAssignments,updated:Date.now()};
+    set({projects:projects.map(p=>p.id===activeId?next:p)});
+    try {await saveProject(next);}catch {notify(set,"No se pudo guardar la asignación de capas.",true);}
   },
 
   setUnits: (unitsPerMm) => {

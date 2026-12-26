@@ -230,3 +230,99 @@ test("XZZ separates matching mirrored faces and preserves shared nets", async ()
   assert.equal(board.outlineSegments.length,4);
   assert.equal(separateXzzFaces(board),false);
 });
+
+test("layer roles are from explicit source metadata; unknown XZZ IDs are not inferred", async()=>{
+  const {segmentRole,layerRole,getLayerRows,segmentLayerVisible,TRACE_COLORS}=await import("./layers.ts");
+  const board={name:"sample",format:"KiCad",unitsPerMm:1,outline:[],parts:[],pins:[],nails:[],segments:[],copperStack:["F.Cu","In1.Cu","In2.Cu","B.Cu"]};
+  assert.equal(segmentRole(board,{layer:"F.Cu",side:"bottom"}),"top");
+  assert.equal(segmentRole(board,{layer:"B.Cu",side:"top"}),"bottom");
+  assert.equal(segmentRole(board,{layer:"In2.Cu",side:"both"}),"inner");
+  assert.equal(layerRole(board,"F.SilkS"),"graphic");
+  assert.equal(segmentRole(board,{side:"both"}),"unknown");
+  assert.equal(segmentLayerVisible(board,{layer:"B.Cu"},{}, "top"),false);
+  assert.equal(segmentLayerVisible(board,{layer:"B.Cu"},{bottomCopper:true},"top"),true);
+  assert.equal(segmentLayerVisible(board,{layer:"In1.Cu"},{inner1:false},"top"),false);
+  assert.deepEqual([TRACE_COLORS.top,TRACE_COLORS.bottom,TRACE_COLORS.inner],["#ff252b","#00e7ff","#ffe135"]);
+  assert.equal(getLayerRows(board).filter(r=>r.role==="inner").length,2);
+  const xzz={...board,format:"XZZ",copperStack:["F.Cu","XZZ.Cu.3","XZZ.Cu.11"]};
+  assert.equal(segmentRole(xzz,{layer:"XZZ.Cu.11",side:"bottom"}),"unknown");
+  assert.equal(segmentRole(xzz,{layer:"XZZ.Cu.11",side:"bottom"},{"XZZ.Cu.11":"bottom"}),"bottom");
+  assert.equal(segmentRole(xzz,{layer:"XZZ.Cu.3",side:"top"},{"XZZ.Cu.3":"inner"}),"inner");
+  assert.equal(segmentRole(xzz,{layer:"F.Cu"},{"F.Cu":"bottom"}),"top");
+  assert.equal(segmentRole(xzz,{layer:"XZZ.30"}),"unknown");
+});
+test("KiCad preserves exact trace width, copper layer, and stored filled zone geometry", async()=>{
+  const text=`(kicad_pcb (version 20240108) (layers (0 "F.Cu" signal) (1 "In1.Cu" power) (31 "B.Cu" signal))
+  (net 1 "GND") (segment (start 1 2) (end 4 2) (width 0.25) (layer "B.Cu") (net 1))
+  (segment (start 1 3) (end 4 3) (width 0.1) (layer "In1.Cu") (net 1))
+  (zone (net 1) (net_name "GND") (layer "In1.Cu") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))
+    (filled_polygon (layer "In1.Cu") (pts (xy 2 2) (xy 4 2) (xy 4 4) (xy 2 4))))
+  (zone (net 1) (layer "F.Cu") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))))`;
+  const b=await parseBoard("trace.kicad_pcb",new TextEncoder().encode(text));
+  assert.equal(b.segments[0].layer,"B.Cu");
+  assert.ok(Math.abs(b.segments[0].width!-.25*b.unitsPerMm)<1e-9);
+  assert.equal(b.segments[1].layer,"In1.Cu");
+  assert.equal(b.copperZones?.length,1);
+  assert.equal(b.copperZones?.[0].net,"GND");
+  assert.equal(b.copperZones?.[0].layer,"In1.Cu");
+  assert.equal(b.copperZones?.[0].points.length,4);
+});
+test("JSON does not discard source trace layers, net names, width or explicit copper stack",async()=>{
+ const raw={parts:[],pins:[],copperStack:["copper A","copper B","copper C"],segments:[{x1:1,y1:2,x2:3,y2:4,layer:"copper B",width:0.25,net:"GND"}]};
+ const b=await parseBoard("trace.json",new TextEncoder().encode(JSON.stringify(raw)));
+ const {segmentRole}=await import("./layers.ts");
+ assert.equal(b.segments[0].layer,"copper B");assert.equal(b.segments[0].net,"GND");assert.equal(b.segments[0].width,.25);assert.equal(segmentRole(b,b.segments[0]),"inner");
+});
+test("Altium explicit tracks retain coordinates and source layers",async()=>{
+ const b=await parseBoard("pcb.asc",new TextEncoder().encode("RECORD=TRACK|LAYER=Bottom Layer|X1=1mm|Y1=2mm|X2=3mm|Y2=4mm|WIDTH=0.2mm|NETNAME=VCC\nRECORD=TRACK|LAYER=MidLayer1|X1=1mm|Y1=2mm|X2=4mm|Y2=2mm|WIDTH=0.1mm|NETNAME=GND"));
+ const {segmentRole}=await import("./layers.ts");
+ assert.equal(b.segments.length,2);assert.equal(segmentRole(b,b.segments[0]),"bottom");assert.equal(segmentRole(b,b.segments[1]),"inner");assert.equal(b.segments[0].net,"VCC");
+});
+test("GenCAD preserves explicit route layer and width without treating board outline as copper",async()=>{
+ const text=`$HEADER
+UNITS MM
+$ENDHEADER
+$BOARD
+LINE 0 0 10 0
+$ENDBOARD
+$TRACKS
+TRACK T1 0.25
+$ENDTRACKS
+$ROUTES
+ROUTE VCC
+TRACK T1
+LAYER TOP
+LINE 1 1 8 1
+LAYER INNER1
+LINE 1 2 8 2
+LAYER BOTTOM
+LINE 1 3 8 3
+$ENDROUTES`;
+ const b=await parseBoard("routes.cad",new TextEncoder().encode(text));
+ const {segmentRole}=await import("./layers.ts");
+ assert.deepEqual(b.segments.map(s=>segmentRole(b,s)),["graphic","top","inner","bottom"]);
+ assert.equal(b.segments[1].width,.25);assert.equal(b.segments[3].net,"VCC");
+});
+
+test("KiCad rear pad coordinates, physical stack and 3D route selection use source data", async () => {
+  const { netGeometry, boardPointToWorld, pickSurfaceNet } = await import("./route3d.ts");
+  const { parseKicad } = await import("./kicad.ts");
+  const board=parseKicad("stack", `(kicad_pcb (layers (0 "F.Cu" signal) (1 "In1.Cu" power) (2 "In2.Cu" power) (31 "B.Cu" signal))
+  (setup (stackup (layer "F.Cu" (type "copper") (thickness 0.035)) (layer "dielectric 1" (type "core") (thickness 0.1)) (layer "In1.Cu" (type "copper") (thickness 0.035)) (layer "dielectric 2" (type "core") (thickness 1.24)) (layer "In2.Cu" (type "copper") (thickness 0.035)) (layer "dielectric 3" (type "core") (thickness 0.1)) (layer "B.Cu" (type "copper") (thickness 0.035))))
+  (net 1 "SIG") (net 2 "OTHER")
+  (footprint "R" (layer "B.Cu") (at 10 20 90) (property "Reference" "R1") (pad "1" smd rect (at -2 1) (size 1 0.5) (layers "B.Cu") (net 1 "SIG")))
+  (segment (start 11 22) (end 12 22) (width 0.2) (layer "B.Cu") (net 1))
+  (segment (start 12 22) (end 14 23) (width 0.2) (layer "In1.Cu") (net 1))
+  (segment (start 12 22) (end 13 22) (width 0.2) (layer "F.Cu") (net 2))
+  (via (at 12 22) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1)))`);
+  const pin=board.pins[0],u=board.unitsPerMm;
+  assert.ok(Math.abs(pin.x/u-11)<1e-8&&Math.abs(pin.y/u+22)<1e-8);
+  assert.ok(Math.abs(board.copperHeightsMm!["F.Cu"]-1.5275)<1e-8);
+  assert.ok(Math.abs(board.copperHeightsMm!["In1.Cu"]-1.3925)<1e-8);
+  assert.deepEqual(netGeometry(board,"SIG").segments.map(s=>s.layer),["B.Cu","In1.Cu"]);
+  assert.equal(netGeometry(board,"SIG").vias.length,1);
+  assert.equal(pickSurfaceNet(board,"B.Cu",11*u,-22*u,.1*u)?.reference,"R1");
+  assert.equal(pickSurfaceNet(board,"F.Cu",12.8*u,-22*u,.1*u)?.net,"OTHER");
+  const pos=boardPointToWorld(board,pin,"B.Cu");
+  assert.ok(Math.abs(pos[0]-.011)<1e-10&&Math.abs(pos[1]+.0000175)<1e-10&&Math.abs(pos[2]-.022)<1e-10);
+});

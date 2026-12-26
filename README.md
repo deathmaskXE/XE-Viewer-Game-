@@ -39,7 +39,7 @@ Los `.bin` se reconocen por su contenido si usan un formato ya compatible (XZZ, 
 La pestaña NexusBV carga https://web.nexusbv.net/ en una vista integrada. Depende de la disponibilidad y permisos de incrustación del sitio externo. Abrir aparte permite usarlo en otra pestaña si está bloqueado. Cada visor administra sus archivos de manera independiente; no se transfieren automáticamente archivos de XE a NexusBV. La pestaña conserva su sesión mientras alternas entre visores, hasta recargar la página.
 
 ### KiCad
-Abre placas .kicad_pcb de formato S-expression, incluidas las variantes module y footprint. Importa referencias, posiciones, rotaciones, pads como puntos, redes, pistas, vías y bordes Edge.Cuts (líneas, rectángulos, polígonos, círculos y arcos). La vista es simplificada: no reproduce las formas exactas de todos los pads, zonas de cobre, capas gráficas completas ni modelos 3D. Los proyectos .kicad_pro solo contienen configuración; se aceptan junto con los archivos del proyecto, pero no generan una vista. El formato BRD antiguo de KiCad no está implementado.
+Abre placas .kicad_pcb de formato S-expression, incluidas las variantes module y footprint. Importa referencias, posiciones, rotaciones, pads como puntos, redes, pistas, vías y bordes Edge.Cuts (líneas, rectángulos, polígonos, círculos y arcos). La vista es simplificada: no reproduce las formas exactas de todos los pads ni todas las capas gráficas; muestra los polígonos de cobre rellenos que están almacenados en el archivo. La vista 3D está disponible por separado para las placas 1914 incluidas. Los proyectos .kicad_pro solo contienen configuración; se aceptan junto con los archivos del proyecto, pero no generan una vista. El formato BRD antiguo de KiCad no está implementado.
 
 ### Comparar y esquemas
 Con una placa abierta, pulsa Comparar diagrama y elige PSD, PDF, imagen o .kicad_sch. Se abre al lado con zoom independiente; en pantallas pequeñas se apilan las vistas. El lector de esquemas KiCad muestra símbolos incrustados, cables, etiquetas y referencias en una vista SVG ampliable. Es una representación simplificada: no sustituye al editor KiCad ni carga automáticamente las hojas externas de un esquema jerárquico. Los PDF tienen selector de páginas.
@@ -80,8 +80,8 @@ Para producción usa `npm run build` y publica el contenido de `dist/` con el mi
 ### Controles
 - Arrastra con el ratón para rotar; rueda para acercar; botón derecho para desplazar.
 - Usa Superior, Inferior o Isométrica para orientar y encuadrar la placa.
-- Haz clic en una referencia 3D o búscala en el panel lateral. Se muestra su valor y conexiones del KiCad original, cuando existen.
-- Localizar en 2D importa la placa y su esquemático en el visor existente y busca la referencia seleccionada.
+- Haz clic en una referencia 3D o búscala en el panel lateral. Se muestra su valor y conexiones del KiCad original, cuando existen. Elige un pin para seguir su red; si la referencia solo tiene una red, se selecciona automáticamente.
+- Localizar en 2D importa la placa y su esquemático en el visor existente y busca la referencia y la red seleccionadas.
 - Abrir GLB permite visualizar otros modelos locales en formato GLB autocontenido. La identificación de referencias depende de que los nodos tengan nombres de componentes. Los GLB externos no se asocian automáticamente a un proyecto 2D.
 
 ### Cómo completar o actualizar las geometrías
@@ -89,4 +89,13 @@ El archivo original contenía referencias a modelos KiCad externos y algunas no 
 
 Los componentes y terminales se obtienen de la fuente aportada, no son mediciones reales. Verifica geometrías, pinout y nets en KiCad antes de diagnosticar.
 
-**Versión precompilada:** este ZIP incluye `dist/`. Para probar sin instalar dependencias de Node, si tienes Python en Windows ejecuta `py -m http.server 8080 --bind 127.0.0.1 --directory dist` desde la carpeta del proyecto y abre http://127.0.0.1:8080 . Para publicar o modificar el código, usa el flujo npm indicado arriba. La máscara verde se ajustó visualmente para aproximarse a la vista original de KiCad; las coordenadas y geometría de los componentes no se alteran.
+**Versión precompilada:** este ZIP incluye `dist/`. Para probar sin instalar dependencias de Node, si tienes Python en Windows ejecuta `py -m http.server 8080 --bind 127.0.0.1 --directory dist` desde la carpeta del proyecto y abre http://127.0.0.1:8080 . Para publicar o modificar el código, usa el flujo npm indicado arriba. Las caras superior e inferior utilizan renderizados ortográficos de KiCad del PCB original sin componentes, aplicados sobre el laminado GLB. No se altera la geometría de los componentes ni el archivo PCB.
+
+### Seguimiento de pistas 3D / Rayos X
+- Haz clic directamente en una pista, vía o pad de la cara visible. Si un componente tapa el pad, usa **Ocultar componentes**. También puedes buscar la referencia y pulsar la red del pin exacto, o elegir una red en **Seguimiento de red**.
+- Al elegir una red se activa **Rayos X**: pistas frontales F.Cu rojas (#ff252b), traseras B.Cu cyan (#00e7ff), internas In1.Cu / In2.Cu amarillas (#ffe135). Cada capa puede ocultarse individualmente. Desactiva Rayos X para volver a la placa opaca.
+- Se utilizan los segmentos y anchos del PCB, las coordenadas de los pads, capas inicial/final de las vías y el grosor del stackup original. Los aros resaltan centros de pads, el blanco identifica vías y las zonas se representan mediante contornos de los polígonos de cobre rellenos almacenados. Los resaltados tienen grosor visual mínimo, y en modo opaco las pistas externas se elevan ligeramente para superar la máscara. No son una reconstrucción eléctrica inferida ni un cálculo del flujo de corriente.
+- Las tres placas incluidas se alinean con sus propios GLB y PCB. Se comprobó la posición de 2,162 pads con el motor nativo pcbnew de KiCad (error menor que 0.005 mm). El seguimiento de red está bloqueado en modelos GLB externos sin vinculación verificada.
+- En el visor 2D las capas se colorean por los identificadores o el stackup expresos de la fuente. Si un XZZ no identifica físicamente una capa, aparece gris y puedes asignarla manualmente tras verificarla. No se inventa su posición por su número.
+
+Capturas de la aplicación en ejecución en `docs/` (incluyen seguimiento 3D real).

@@ -1,4 +1,5 @@
 import { MIL_PER_MM, type Board, type BoardNail, type BoardPart, type BoardPin, type Side } from "./types.ts";
+import { namedRole } from "./layers.ts";
 import { parseKicad } from "./kicad.ts";
 import { largestClosedContour } from "./contour.ts";
 import { looksLikeXzz, parseXzz } from "./xzz.ts";
@@ -218,7 +219,7 @@ function sideOf(value: string): Side {
 }
 
 function assertUseful(board: Board) {
-  if (board.parts.length === 0 && board.pins.length === 0 && board.outline.length === 0 && board.segments.length === 0) {
+  if (board.parts.length === 0 && board.pins.length === 0 && board.outline.length === 0 && board.segments.length === 0 && !board.copperZones?.length) {
     throw new BoardParseError("El archivo no trae piezas, pines ni contorno.");
   }
 }
@@ -537,6 +538,8 @@ function parseGencad(name: string, text: string): Board {
   let pendingPin = "";
   let current: Draft | null = null;
   let signal = "";
+  let route = "", routeLayer = "", routeTrack = "";
+  const trackWidths = new Map<string, number>();
   const nodes: { part: string; pin: string; net: string }[] = [];
 
   const flushPin = (x: number, y: number) => {
@@ -556,6 +559,7 @@ function parseGencad(name: string, text: string): Board {
         current = null;
       }
       section = line.split(/\s+/)[0]?.toUpperCase() ?? "";
+      if(section==="$ROUTES"){route="";routeLayer="";routeTrack="";}
       pendingPin = "";
       continue;
     }
@@ -569,18 +573,28 @@ function parseGencad(name: string, text: string): Board {
       else if (unit === "MIL" || unit === "MILS" || unit === "THOU") unitsPerMm = MIL_PER_MM;
       else if ((unit === "CUST" || unit === "USER") && n > 0) unitsPerMm = n / 25.4;
     } else if (section === "$BOARD" && (key === "LINE" || key === "ARC")) {
-      board.segments.push({
-        x1: c.readFloat(),
-        y1: c.readFloat(),
-        x2: c.readFloat(),
-        y2: c.readFloat(),
-      });
+      const edge={x1:c.readFloat(),y1:c.readFloat(),x2:c.readFloat(),y2:c.readFloat(),layer:"Edge.Cuts"};
+      board.segments.push(edge);
+      (board.outlineSegments??=[]).push(edge);
     } else if (section === "$BOARD" && (key === "RECTANGLE" || key === "RECT")) {
       const x1 = c.readFloat();
       const y1 = c.readFloat();
       const x2 = c.readFloat();
       const y2 = c.readFloat();
       board.outline.push({ x: x1, y: y1 }, { x: x2, y: y1 }, { x: x2, y: y2 }, { x: x1, y: y2 });
+    } else if(section==="$TRACKS"&&key==="TRACK"){
+      const name=c.readStr(),width=c.readFloat();if(name&&width>0)trackWidths.set(name,width);
+    } else if(section==="$ROUTES"){
+      if(key==="ROUTE"){route=c.readStr();routeLayer="";routeTrack="";}
+      else if(key==="LAYER")routeLayer=c.readStr();
+      else if(key==="TRACK")routeTrack=c.readStr();
+      else if(key==="LINE"&&routeLayer){
+        const args=[c.readStr(),c.readStr(),c.readStr(),c.readStr()];
+        if(args.every(v=>v!==""&&Number.isFinite(Number(v)))){
+          const [x1,y1,x2,y2]=args.map(Number),role=namedRole(routeLayer);
+          board.segments.push({x1,y1,x2,y2,layer:routeLayer,net:route||undefined,width:trackWidths.get(routeTrack),side:role==="top"?"top":role==="bottom"?"bottom":undefined});
+        }
+      }
     } else if (section === "$SHAPES") {
       if (key === "SHAPE") {
         shapeName = c.readStr();
@@ -654,7 +668,7 @@ function parseGencad(name: string, text: string): Board {
   }
   if (current) drafts.push(current);
   board.unitsPerMm = unitsPerMm;
-  if (!board.outline.length) board.outline = largestClosedContour(board.segments.flatMap((edge) => [{ x: edge.x1, y: edge.y1 }, { x: edge.x2, y: edge.y2 }]));
+  if (!board.outline.length) board.outline = largestClosedContour((board.outlineSegments??[]).flatMap((edge) => [{ x: edge.x1, y: edge.y1 }, { x: edge.x2, y: edge.y2 }]));
 
   const indexByName = new Map<string, number>();
   for (const draft of drafts) {
@@ -812,6 +826,16 @@ function parseAltium(name: string, text: string): Board {
         device: fields.get("PATTERN") || fields.get("FOOTPRINT") || undefined,
         center: x != null && y != null ? { x, y } : undefined,
       });
+    } else if(record==="TRACK"){
+      const x1=parseDimToken(fields.get("X1")??fields.get("STARTX")??"");
+      const y1=parseDimToken(fields.get("Y1")??fields.get("STARTY")??"");
+      const x2=parseDimToken(fields.get("X2")??fields.get("ENDX")??"");
+      const y2=parseDimToken(fields.get("Y2")??fields.get("ENDY")??"");
+      const layer=fields.get("LAYER");
+      if(x1!=null&&y1!=null&&x2!=null&&y2!=null){
+        const role=namedRole(layer),width=parseDimToken(fields.get("WIDTH")??"");
+        board.segments.push({x1,y1,x2,y2,layer,side:role==="top"?"top":role==="bottom"?"bottom":undefined,net:fields.get("NETNAME")||fields.get("NET")||undefined,width:width!=null&&width>0?width:undefined});
+      }
     } else if (record === "PAD" || record === "PIN") {
       const x = parseDimToken(fields.get("X") ?? "");
       const y = parseDimToken(fields.get("Y") ?? "");
@@ -873,16 +897,19 @@ function parseJson(name: string, text: string): Board {
         .filter((point) => point && typeof point === "object")
         .map((point) => ({ x: Number(point.x) || 0, y: Number(point.y) || 0 }))
     : [];
-  board.segments = Array.isArray(source.segments)
-    ? source.segments
-        .filter((segment) => segment && typeof segment === "object")
-        .map((segment) => ({
-          x1: Number(segment.x1) || 0,
-          y1: Number(segment.y1) || 0,
-          x2: Number(segment.x2) || 0,
-          y2: Number(segment.y2) || 0,
-        }))
-    : [];
+  const validString=(v:unknown):v is string=>typeof v==="string"&&!!v.trim();
+  const validPoint=(p:unknown):p is {x:number;y:number}=>!!p&&typeof p==="object"&&Number.isFinite((p as {x:number}).x)&&Number.isFinite((p as {y:number}).y);
+  const sanitizeSegments=(segments:typeof source.segments)=>Array.isArray(segments)?segments
+    .filter(s=>s&&[s.x1,s.y1,s.x2,s.y2].every(Number.isFinite))
+    .map(s=>({x1:s.x1,y1:s.y1,x2:s.x2,y2:s.y2,layer:validString(s.layer)?s.layer:undefined,
+      net:validString(s.net)?s.net:undefined,width:typeof s.width==="number"&&Number.isFinite(s.width)&&s.width>0?s.width:undefined,
+      side:s.side==="top"||s.side==="bottom"||s.side==="both"?s.side:undefined})): [];
+  board.segments=sanitizeSegments(source.segments);
+  if(Array.isArray(source.outlineSegments))board.outlineSegments=sanitizeSegments(source.outlineSegments).map(s=>({...s,layer:"Edge.Cuts"}));
+  if(Array.isArray(source.availableLayers))board.availableLayers=[...new Set(source.availableLayers.filter(validString))];
+  if(Array.isArray(source.copperStack))board.copperStack=[...new Set(source.copperStack.filter(validString))];
+  if(Array.isArray(source.copperZones))board.copperZones=source.copperZones.filter(z=>z&&validString(z.layer)&&Array.isArray(z.points)&&z.points.length>=3&&z.points.every(validPoint))
+    .map(z=>({layer:z.layer,net:validString(z.net)?z.net:undefined,points:z.points.map(p=>({x:p.x,y:p.y}))}));
   board.parts = (source.parts ?? []).map((part, index) => ({
     name: String(part?.name ?? `P${index + 1}`),
     side: asSide(part?.side),

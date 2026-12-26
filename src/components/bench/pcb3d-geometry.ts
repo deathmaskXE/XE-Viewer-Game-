@@ -1,0 +1,83 @@
+import * as THREE from "three";
+import type { Board } from "@/lib/board/types";
+import { boardPointToWorld, netGeometry } from "@/lib/board/route3d";
+import { layerRole, TRACE_COLORS } from "@/lib/board/layers";
+
+type SurfaceInfo={size:[number,number];bbox:[number,number,number,number]};
+export type Surfaces={top:SurfaceInfo;bottom:SurfaceInfo};
+export async function prepareBoardSkin(root:THREE.Object3D,components:Set<THREE.Object3D>,base:string,file:string){
+  const manifest:Record<string,Surfaces>=await fetch(base+"surfaces.json").then(r=>{if(!r.ok)throw Error("Superficies no disponibles");return r.json();});
+  const data=manifest[file];if(!data)throw Error("Superficies no disponibles");
+  const body:THREE.Mesh[]=[],hidden:THREE.Mesh[]=[],componentMaterials=new Set<THREE.MeshStandardMaterial>();
+  root.updateMatrixWorld(true);
+  root.traverse(o=>{
+    if(!(o instanceof THREE.Mesh)||Array.isArray(o.material)||!(o.material instanceof THREE.MeshStandardMaterial))return;
+    let p:THREE.Object3D|null=o,component=false;
+    while(p&&p!==root){if(components.has(p)){component=true;break;}p=p.parent;}
+    if(component){componentMaterials.add(o.material);return;}
+    const m=o.material,c=m.color;
+    if(!m.transparent&&Math.abs(c.r-.42)<.015&&Math.abs(c.g-.45)<.015&&Math.abs(c.b-.29)<.015)body.push(o);
+    else hidden.push(o);
+  });
+  if(!body.length)throw Error("No se encontró el laminado original");
+  const bounds=new THREE.Box3();body.forEach(m=>bounds.expandByObject(m));
+  const textures=await Promise.all((["top","bottom"] as const).map(side=>new THREE.TextureLoader().loadAsync(base+file+"_"+side+".png")));
+  const skin=new THREE.Group();skin.name="Superficies ortográficas KiCad";
+  const {min,max}=bounds;
+  const surfaces:THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>[]=[];
+  (["top","bottom"] as const).forEach((side,i)=>{
+    const tex=textures[i];tex.colorSpace=THREE.SRGBColorSpace;tex.anisotropy=8;
+    const {size:[w,h],bbox:[l,t,r,b]}=data[side];const u0=l/w,u1=r/w,v0=1-b/h,v1=1-t/h;
+    const y=side==="top"?max.y+.000051:min.y-.000051;
+    const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute([min.x,y,min.z,max.x,y,min.z,max.x,y,max.z,min.x,y,max.z],3));
+    g.setAttribute("uv",new THREE.Float32BufferAttribute(side==="top"?[u0,v1,u1,v1,u1,v0,u0,v0]:[u1,v1,u0,v1,u0,v0,u1,v0],2));
+    g.setIndex(side==="top"?[0,2,1,0,3,2]:[0,1,2,0,2,3]);g.computeVertexNormals();
+    const mesh=new THREE.Mesh(g,new THREE.MeshBasicMaterial({map:tex,alphaTest:.45,toneMapped:false}));mesh.renderOrder=2;skin.add(mesh);surfaces.push(mesh);
+  });
+  hidden.forEach(m=>m.visible=false);
+  const bodyMaterials=new Set<THREE.MeshStandardMaterial>();
+  body.forEach(m=>{const mat=(m.material as THREE.MeshStandardMaterial).clone();m.material=mat;mat.color.setHex(0x536044);mat.metalness=0;mat.roughness=.85;bodyMaterials.add(mat);});
+  componentMaterials.forEach(m=>{if(m.metalness>.95&&m.roughness>.8){const c=m.color;const bright=Math.min(c.r,c.g,c.b)>.55;m.metalness=bright?.6:.06;m.roughness=bright?.48:.72;}});
+  return {skin,bounds,xray:(enabled:boolean)=>{
+    for(const mesh of surfaces){mesh.material.transparent=enabled;mesh.material.opacity=enabled?.28:1;mesh.material.alphaTest=enabled?.12:.45;mesh.material.depthWrite=!enabled;mesh.material.needsUpdate=true;}
+    for(const m of bodyMaterials){m.transparent=enabled;m.opacity=enabled?.12:1;m.depthWrite=!enabled;m.needsUpdate=true;}
+  }};
+}
+export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean){
+  const group=new THREE.Group();group.name="Net: "+net;
+  const g=netGeometry(board,net),h=board.copperHeightsMm??{};
+  const point=(x:number,y:number,layer:string)=>{
+    const p=boardPointToWorld(board,{x,y},layer);
+    // In opaque view, offset only the visual highlight outside the solder mask.
+    if(!xray&&layer==="F.Cu")p[1]+=.000055;
+    if(!xray&&layer==="B.Cu")p[1]-=.000055;
+    return new THREE.Vector3(...p);
+  };
+  const mat=(color:string)=>new THREE.MeshBasicMaterial({color,transparent:xray,depthTest:!xray,depthWrite:false,toneMapped:false});
+  const dummy=new THREE.Object3D(),axis=new THREE.Vector3(0,0,1);
+  for(const layer of Object.keys(h)){
+    if(!layers.has(layer)||(!xray&&layerRole(board,layer)==="inner"))continue;
+    const color=TRACE_COLORS[layerRole(board,layer)],items=g.segments.filter(s=>s.layer===layer);
+    if(items.length){
+      const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),mat(color),items.length);
+      items.forEach((s,i)=>{const a=point(s.x1,s.y1,layer),b=point(s.x2,s.y2,layer),dir=b.clone().sub(a);
+        dummy.position.copy(a).add(b).multiplyScalar(.5);dummy.quaternion.setFromUnitVectors(axis,dir.clone().normalize());dummy.scale.set(Math.max((s.width??0)/board.unitsPerMm/1000,.00008),Math.max((board.copperThicknessMm?.[layer]??.035)/1000,.000045),Math.max(dir.length(),.00004));dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
+      });mesh.renderOrder=12;mesh.computeBoundingSphere();group.add(mesh);
+    }
+    // Exact filled-polygon boundaries, rather than invented connections through a plane.
+    const vertices:number[]=[];
+    for(const zone of g.zones.filter(z=>z.layer===layer)){for(let i=0;i<zone.points.length;i++){const a=zone.points[i],b=zone.points[(i+1)%zone.points.length];vertices.push(...point(a.x,a.y,layer).toArray(),...point(b.x,b.y,layer).toArray());}}
+    if(vertices.length){const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices,3));const z=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color,depthTest:!xray,depthWrite:false,transparent:true,opacity:.64,toneMapped:false}));z.renderOrder=11;group.add(z);}
+    const pins=g.pins.filter(p=>p.layers?.includes(layer));
+    if(pins.length){
+      const ring=new THREE.InstancedMesh(new THREE.RingGeometry(.69,1,20),new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:xray,depthWrite:false,depthTest:!xray,toneMapped:false}),pins.length);
+      pins.forEach((p,i)=>{dummy.position.copy(point(p.x,p.y,layer));dummy.position.y+=layer==="B.Cu"?-.000031:.000031;dummy.rotation.set(-Math.PI/2,0,0);const radius=Math.max(Math.min(p.size?.x??0,p.size?.y??0)/board.unitsPerMm/2000,.00013);dummy.scale.set(radius,radius,1);dummy.updateMatrix();ring.setMatrixAt(i,dummy.matrix);});ring.renderOrder=14;ring.computeBoundingSphere();group.add(ring);
+    }
+  }
+  if(xray&&g.vias.length){
+    const vias=g.vias.filter(v=>v.layers?.some(l=>layers.has(l)));
+    const mesh=new THREE.InstancedMesh(new THREE.CylinderGeometry(1,1,1,10),mat("#f5faff"),vias.length);
+    vias.forEach((v,i)=>{const a=point(v.x,v.y,v.layers![0]),b=point(v.x,v.y,v.layers![1]);const r=Math.max((v.diameter??0)/board.unitsPerMm/2000,.00007);dummy.position.copy(a).add(b).multiplyScalar(.5);dummy.rotation.set(0,0,0);dummy.scale.set(r,Math.max(Math.abs(a.y-b.y),.00005),r);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});mesh.renderOrder=13;mesh.computeBoundingSphere();group.add(mesh);
+  }
+  return group;
+}

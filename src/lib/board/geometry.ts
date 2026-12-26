@@ -1,4 +1,4 @@
-import type { Board, Side } from "@/lib/board/types";
+import type { Board, BoardSegment, Side } from "@/lib/board/types";
 
 export type Bounds = {
   minX: number;
@@ -187,17 +187,18 @@ function distToSegment(px: number, py: number, x1: number, y1: number, x2: numbe
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
-/** Nearest copper segment that belongs to a net. */
-export function pickTrace(board: Board, x: number, y: number, radius: number): string | null {
-  let best = radius;
-  let net: string | null = null;
-  for (const segment of board.segments) {
-    if (!segment.net) continue;
-    const distance = distToSegment(x, y, segment.x1, segment.y1, segment.x2, segment.y2);
-    if (distance <= best) {
-      best = distance;
-      net = segment.net;
-    }
+/** Nearest eligible real geometry segment. Hidden layers and non-copper graphics can be excluded. */
+export function pickTraceSegment(board: Board, x:number, y:number, radius:number, eligible:(segment:BoardSegment)=>boolean=()=>true):BoardSegment|null {
+  let best=radius,hit:BoardSegment|null=null;
+  for(const segment of board.segments){
+    if(!eligible(segment))continue;
+    const distance=distToSegment(x,y,segment.x1,segment.y1,segment.x2,segment.y2);
+    // Actual trace width participates in hit testing, but does not change source coordinates.
+    const edgeDistance=Math.max(0,distance-(segment.width??0)/2);
+    if(edgeDistance<=best){best=edgeDistance;hit=segment;}
   }
-  return net;
+  return hit;
+}
+export function pickTrace(board: Board,x:number,y:number,radius:number,eligible:(segment:BoardSegment)=>boolean=()=>true):string|null {
+  return pickTraceSegment(board,x,y,radius,s=>Boolean(s.net)&&eligible(s))?.net??null;
 }
