@@ -21,6 +21,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Cifrar modelos 3D (si se ha habilitado la protección)
+        if: vars.XE_3D_PROTECTED == 'true'
+        env:
+          XE_3D_PASSWORD: ${{ secrets.XE_3D_PASSWORD }}
+        run: node scripts/protect-3d.mjs --from-env
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

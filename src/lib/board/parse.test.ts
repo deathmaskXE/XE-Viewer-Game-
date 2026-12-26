@@ -326,3 +326,39 @@ test("KiCad rear pad coordinates, physical stack and 3D route selection use sour
   const pos=boardPointToWorld(board,pin,"B.Cu");
   assert.ok(Math.abs(pos[0]-.011)<1e-10&&Math.abs(pos[1]+.0000175)<1e-10&&Math.abs(pos[2]-.022)<1e-10);
 });
+
+test("linked camera mirrors the same physical point through pan, zoom, rotation and unequal viewport sizes", async()=>{
+  const {captureCamera,followCamera,projectCameraPoint,anchorCameraPoint}=await import("./camera.ts");
+  const origin=50,front={w:620,h:460},rear={w:420,h:270},world={x:31,y:24};
+  for(const rotation of [0,90,180,270]){
+    for(const [source,mirror,size,target] of [["front",false,front,rear],["rear",true,rear,front]] as const){
+      const screen={x:size.w*.82,y:size.h*.68},cam=anchorCameraPoint(world,screen,4.5,size,mirror,origin,rotation);
+      const snap=captureCamera("board",source,cam,size,mirror,origin,rotation,world);
+      const other=followCamera(snap,target,!mirror,origin);
+      const q=projectCameraPoint(world,other.cam,target,!mirror,origin,other.rotation);
+      assert.ok(Math.abs(q.x/target.w-(1-.82))<1e-9);
+      assert.ok(Math.abs(q.y/target.h-.68)<1e-9);
+      assert.equal(other.cam.zoom,4.5);
+      assert.equal((rotation+other.rotation)%360,0);
+      // Camera must adjust, not move the indicated PCB point when the cursor approaches an edge.
+      const near=anchorCameraPoint(world,{x:size.w-1,y:1},7,size,mirror,origin,rotation);
+      const edge=captureCamera("board",source,near,size,mirror,origin,rotation,world);
+      const f=followCamera(edge,target,!mirror,origin);
+      const a=projectCameraPoint(world,f.cam,target,!mirror,origin,f.rotation);
+      assert.ok(Math.abs(a.x-20)<1e-9&&Math.abs(a.y-20)<1e-9);
+      assert.deepEqual(edge.cursor?.world,world);
+    }
+  }
+});
+
+test("selected network stays complete on physical faces without exposing other hidden nets",async()=>{
+  const { selectedRouteVisible }=await import("./layers.ts");
+  const board={format:"KiCad",copperStack:["F.Cu","In1.Cu","B.Cu"]};
+  const segment=(net:string,layer:string)=>({net,layer});
+  assert.equal(selectedRouteVisible(board,segment("SIG","B.Cu"),"SIG","top",false),true);
+  assert.equal(selectedRouteVisible(board,segment("SIG","B.Cu"),"SIG","top",true),false);
+  assert.equal(selectedRouteVisible(board,segment("SIG","B.Cu"),"SIG","bottom",true),true);
+  assert.equal(selectedRouteVisible(board,segment("SIG","In1.Cu"),"SIG","top",true),true);
+  assert.equal(selectedRouteVisible(board,segment("OTHER","F.Cu"),"SIG","top",true),false);
+  assert.equal(selectedRouteVisible(board,segment("SIG","F.SilkS"),"SIG","top",false),false);
+});

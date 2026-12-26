@@ -93,9 +93,29 @@ Los componentes y terminales se obtienen de la fuente aportada, no son medicione
 
 ### Seguimiento de pistas 3D / Rayos X
 - Haz clic directamente en una pista, vía o pad de la cara visible. Si un componente tapa el pad, usa **Ocultar componentes**. También puedes buscar la referencia y pulsar la red del pin exacto, o elegir una red en **Seguimiento de red**.
-- Al elegir una red se activa **Rayos X**: pistas frontales F.Cu rojas (#ff252b), traseras B.Cu cyan (#00e7ff), internas In1.Cu / In2.Cu amarillas (#ffe135). Cada capa puede ocultarse individualmente. Desactiva Rayos X para volver a la placa opaca.
+- **Rayos X** está activado al abrir la vista 3D y solo se alterna mediante su botón (seleccionar o limpiar redes no cambia el modo). Se conservan los colores: pistas frontales F.Cu rojas (#ff252b), traseras B.Cu cyan (#00e7ff), internas In1.Cu / In2.Cu amarillas (#ffe135). Cada capa puede ocultarse individualmente. Desactiva Rayos X para volver a la placa opaca.
 - Se utilizan los segmentos y anchos del PCB, las coordenadas de los pads, capas inicial/final de las vías y el grosor del stackup original. Los aros resaltan centros de pads, el blanco identifica vías y las zonas se representan mediante contornos de los polígonos de cobre rellenos almacenados. Los resaltados tienen grosor visual mínimo, y en modo opaco las pistas externas se elevan ligeramente para superar la máscara. No son una reconstrucción eléctrica inferida ni un cálculo del flujo de corriente.
 - Las tres placas incluidas se alinean con sus propios GLB y PCB. Se comprobó la posición de 2,162 pads con el motor nativo pcbnew de KiCad (error menor que 0.005 mm). El seguimiento de red está bloqueado en modelos GLB externos sin vinculación verificada.
 - En el visor 2D las capas se colorean por los identificadores o el stackup expresos de la fuente. Si un XZZ no identifica físicamente una capa, aparece gris y puedes asignarla manualmente tras verificarla. No se inventa su posición por su número.
 
 Capturas de la aplicación en ejecución en `docs/` (incluyen seguimiento 3D real).
+
+### Contorno de red
+Al seleccionar una pista, su red se resalta en ambas caras del visor 2D con un contorno azul marino fino (0.7 px por lado); se mantiene el color de cobre de cada capa. El visor 3D añade el mismo contorno a los tramos de la red con un grosor proporcional pequeño (máximo 0.035 mm por lado). No modifica el PCB ni la geometría eléctrica original.
+
+### Cámara enlazada y recorrido completo
+En **Dos caras**, ambas vistas comparten la posición física y la escala de la PCB. Al mover o acercar desde cualquiera de las caras, la otra ajusta su cámara tomando en cuenta el espejo, la rotación y el tamaño de cada ventana para conservar el cursor correspondiente dentro del área visible. El zoom de rueda mantiene el punto bajo el puntero; el panel contrario se ajusta sin cambiar las coordenadas del cursor. La red seleccionada se dibuja completa en su cara física en modo Dos caras, y en todas las capas registradas en modo de una sola cara, incluso si las capas de otras redes están filtradas. No se completa cobre ausente en los archivos fuente.
+
+### Acceso por contraseña a XE PCB 3D (opcional)
+
+El ZIP maestro es para el administrador y contiene los archivos originales; por eso **no se debe distribuir el ZIP maestro ni publicar un repositorio que contenga los modelos originales** si se quiere limitar su acceso. La instalación inicial sigue sin bloquearse hasta que configures una contraseña.
+
+1. En la carpeta del proyecto, ejecuta `npm ci` y después `npm run protect:3d` desde PowerShell, CMD o una terminal.
+2. El proceso compila la aplicación y solicita una contraseña de al menos 12 caracteres (preferiblemente 16 o más aleatorios) y su confirmación, sin mostrar el texto escrito.
+3. Publica o comparte **únicamente la nueva carpeta `dist/`**, no `public/`, ni el código fuente completo, ni versiones anteriores que contengan los modelos sin cifrar.
+4. Al entrar a XE PCB 3D desde HTTPS o localhost, se pedirá la contraseña. La contraseña no está en el JavaScript, no se transmite a un servidor y no se guarda en el navegador. Se usa PBKDF2-SHA256 (600,000 iteraciones) y AES-256-GCM con sal e IV aleatorios. Los modelos GLB y sus imágenes ortográficas están cifrados en la distribución; se eliminan sus copias públicas sin cifrar de dist. El botón Bloquear 3D o salir de la sección vuelve a cerrar el acceso.
+5. Los boardviews KiCad 2D y sus esquemáticos PDF siguen siendo accesibles; sus diseños podrían permitir que alguien genere sus propios modelos si dispone de las bibliotecas. El cifrado protege los archivos 3D suministrados, no impide capturas ni copias por alguien que ya conoce la contraseña. Una contraseña común no permite revocar permisos a usuarios de forma individual; para eso se necesita autenticación y servidor de archivos privado.
+
+Para GitHub Pages con el flujo incluido: usa un repositorio privado que no exponga los originales, configura la variable de Actions `XE_3D_PROTECTED=true` y el secreto de Actions `XE_3D_PASSWORD`. La compilación protegida falla si falta la contraseña; nunca compartas el secreto en el repositorio. Si anteriormente publicaste modelos sin cifrado, una contraseña nueva no protege esas copias antiguas. Publica la distribución cifrada por HTTPS y retira accesos a versiones sin protección donde sea posible.
+
+Para cambiar la contraseña, repite `npm run protect:3d` y vuelve a distribuir solo el nuevo dist. `npm run build` por sí solo genera una versión **sin cifrado**, para trabajo local del administrador.

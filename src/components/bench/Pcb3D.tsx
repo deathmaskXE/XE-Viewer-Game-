@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Box, Crosshair, FolderOpen, RotateCcw, ZoomIn, ZoomOut, Layers, ArrowUp, ArrowDown, Search, Maximize2 } from "lucide-react";
+import { Box, Crosshair, FolderOpen, RotateCcw, ZoomIn, ZoomOut, Layers, ArrowUp, ArrowDown, Search, Maximize2, LockKeyhole } from "lucide-react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -11,6 +11,7 @@ import type { Board } from "@/lib/board/types";
 import { netGeometry, pickSurfaceNet } from "@/lib/board/route3d";
 import { layerRole, TRACE_COLORS } from "@/lib/board/layers";
 import { prepareBoardSkin, makeRoute } from "./pcb3d-geometry";
+import type { AssetResolver,AssetHandle } from "@/lib/board/protected3d";
 
 const ROOT = import.meta.env.BASE_URL + "models/xbox1914/";
 export const PCB_1914 = [
@@ -58,7 +59,7 @@ function batchStatic(root: THREE.Object3D, components: Set<THREE.Object3D>) {
     for(const m of group)m.removeFromParent();
   }
 }
-export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:string, net:string) => Promise<void>}) {
+export default function Pcb3D({onBoard,resolveAsset,onLock}: {onBoard:(entry:Pcb1914,reference:string,net:string)=>Promise<void>;resolveAsset:AssetResolver;onLock?:()=>void}) {
   const [entry,setEntry] = useState<Pcb1914>(PCB_1914[0]);
   const [local,setLocal] = useState<File|null>(null);
   const [board,setBoard] = useState<Board|null>(null);
@@ -72,13 +73,13 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
   const [busy,setBusy] = useState(false);
   const [net,setNet]=useState("");
   const [netQuery,setNetQuery]=useState("");
-  const [xray,setXray]=useState(false);
+  const [xray,setXray]=useState(true);
   const [layerFilters,setLayerFilters]=useState<Set<string>>(new Set(["F.Cu","B.Cu","In1.Cu","In2.Cu"]));
   const [skinReady,setSkinReady]=useState(false);
   const boardRef=useRef(board);boardRef.current=board;
   const alignedRef=useRef(false);
   const [aligned,setAligned]=useState(false);
-  const chooseNet=(value:string)=>{setNet(value);if(value)setXray(true);};
+  const chooseNet=(value:string)=>setNet(value);
   const routeState=useRef({board,net,layerFilters,xray});routeState.current={board,net,layerFilters,xray};
   useEffect(()=>{if(!loading)actions.current?.route(board,net,layerFilters,xray);},[board,net,layerFilters,xray,loading,skinReady]);
   const host = useRef<HTMLDivElement>(null);
@@ -93,7 +94,7 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
   },[entry,local]);
   useEffect(()=>{
     const el=host.current;if(!el)return;
-    setLoading(true);setError("");setRefs([]);setSelected("");setShowComponents(true);setQuery("");setStatus("");setNet("");setNetQuery("");setXray(false);setSkinReady(false);alignedRef.current=false;setAligned(false);setLayerFilters(new Set(["F.Cu","B.Cu","In1.Cu","In2.Cu"]));
+    setLoading(true);setError("");setRefs([]);setSelected("");setShowComponents(true);setQuery("");setStatus("");setNet("");setNetQuery("");setSkinReady(false);alignedRef.current=false;setAligned(false);setLayerFilters(new Set(["F.Cu","B.Cu","In1.Cu","In2.Cu"]));
     let renderer:THREE.WebGLRenderer;
     try { renderer=new THREE.WebGLRenderer({antialias:true,alpha:false}); } catch {setLoading(false);setError("WebGL no está disponible. Activa la aceleración gráfica del navegador.");return;}
     renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));renderer.setClearColor(0x101820);renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=.82;
@@ -107,6 +108,7 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
     const pmrem=new THREE.PMREMGenerator(renderer);const room=new RoomEnvironment();const env=pmrem.fromScene(room,.04);scene.environment=env.texture;scene.environmentIntensity=.8;room.dispose();pmrem.dispose();
     const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.dampingFactor=.1;
     let dirty=true;
+    const assetAbort=new AbortController();let modelAsset:AssetHandle|null=null;
     let stopped=false,frame=0,model:THREE.Object3D|null=null,bounds:THREE.Box3|null=null,radius=1, highlight:THREE.BoxHelper|null=null;
     const componentMap=new Map<string,THREE.Object3D>();
     let skin:Awaited<ReturnType<typeof prepareBoardSkin>>|null=null,route:THREE.Group|null=null;
@@ -141,7 +143,7 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
       if(ref){
         const b=boardRef.current,idx=b?.parts.findIndex(p=>p.name===ref)??-1;
         const networks=new Set(b?.pins.filter(p=>p.part===idx&&p.net).map(p=>p.net)??[]);
-        setNet(networks.size===1?[...networks][0]:"");if(networks.size===1)setXray(true);
+        setNet(networks.size===1?[...networks][0]:"");
       }
       if(!object||!object.visible)return;
       highlight=new THREE.BoxHelper(object,0x55f6ff);highlight.material.depthTest=false;highlight.renderOrder=999;scene.add(highlight);
@@ -169,20 +171,24 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
         if(p){
           const tolerance=Math.min(.32,Math.max(.045,camera.position.distanceTo(p)*2*Math.tan(camera.fov*Math.PI/360)/rect.height*4*1000))*b.unitsPerMm;
           const result=pickSurfaceNet(b,layer,p.x*1000*b.unitsPerMm,-p.z*1000*b.unitsPerMm,tolerance);
-          if(result){pick(result.reference);setNet(result.net);setXray(true);return;}
+          if(result){pick(result.reference);setNet(result.net);return;}
         }
       }
       pick("");setNet("");
     };
     renderer.domElement.addEventListener("pointerdown",down);renderer.domElement.addEventListener("pointerup",up);
-    const url=local?URL.createObjectURL(local):ROOT+entry.file+".glb";
-    new GLTFLoader().load(url,g=>{
+    const assetPromise=local?Promise.resolve((()=>{const url=URL.createObjectURL(local);return {url,release:()=>URL.revokeObjectURL(url)};})()):resolveAsset(entry.file+".glb",assetAbort.signal);
+    const loadError=(e:unknown)=>{if(!stopped){setError("No se pudo abrir el modelo GLB. "+(e instanceof Error?e.message:"Comprueba el archivo y vuelve a intentar."));setLoading(false);}};
+    void assetPromise.then(asset=>{
+      if(stopped){asset.release();return;}modelAsset=asset;
+      new GLTFLoader().load(asset.url,g=>{
+      asset.release();modelAsset=null;
       if(stopped){releaseModel(g.scene);return;}
       model=g.scene;scene.add(model);
       model.traverse(o=>{if(referencePattern.test(o.name)&&!componentMap.has(o.name))componentMap.set(o.name,o);});
       if(!local){
         batchStatic(model,new Set(componentMap.values()));
-        void prepareBoardSkin(model,new Set(componentMap.values()),ROOT,entry.file).then(result=>{
+        void prepareBoardSkin(model,new Set(componentMap.values()),ROOT,entry.file,resolveAsset,assetAbort.signal).then(result=>{
           if(stopped){releaseModel(result.skin);return;}
           skin=result;scene.add(skin.skin);setSkinReady(true);
           const r=routeState.current;updateRoute(r.board,r.net,r.layerFilters,r.xray);
@@ -193,10 +199,11 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
       radius=Math.max(bounds.getSize(new THREE.Vector3()).length()/2,.00001);
       setRefs([...componentMap.keys()].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})));
       fit("iso");dirty=true;if(local)setLoading(false);
-    },p=>{if(!stopped&&p.total)setStatus(Math.round(p.loaded/p.total*100)+"%");},e=>{if(!stopped){setError("No se pudo abrir el modelo GLB. "+(e instanceof Error?e.message:"Comprueba el archivo y vuelve a intentar."));setLoading(false);}});
+    },p=>{if(!stopped&&p.total)setStatus(Math.round(p.loaded/p.total*100)+"%");},e=>{asset.release();modelAsset=null;loadError(e);});
+    }).catch(loadError);
     const animate=()=>{if(stopped)return;frame=requestAnimationFrame(animate);const moved=controls.update();if(moved||dirty){renderer.render(scene,camera);dirty=false;}};animate();
-    return ()=>{stopped=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();renderer.domElement.removeEventListener("pointerdown",down);renderer.domElement.removeEventListener("pointerup",up);if(highlight){highlight.geometry.dispose();(highlight.material as THREE.Material).dispose();}if(route)releaseModel(route);if(skin)releaseModel(skin.skin);if(model)releaseModel(model);env.dispose();renderer.dispose();renderer.domElement.remove();if(local)URL.revokeObjectURL(url);actions.current=null;};
-  },[entry,local]);
+    return ()=>{stopped=true;assetAbort.abort();modelAsset?.release();cancelAnimationFrame(frame);observer.disconnect();controls.dispose();renderer.domElement.removeEventListener("pointerdown",down);renderer.domElement.removeEventListener("pointerup",up);if(highlight){highlight.geometry.dispose();(highlight.material as THREE.Material).dispose();}if(route)releaseModel(route);if(skin)releaseModel(skin.skin);if(model)releaseModel(model);env.dispose();renderer.dispose();renderer.domElement.remove();actions.current=null;};
+  },[entry,local,resolveAsset]);
   const component=board?.parts.find(p=>p.name===selected);
   const pins=component&&board?board.pins.filter(p=>p.part===board.parts.indexOf(component)):[];
   const networks=board?[...new Set([...board.pins.map(p=>p.net),...board.segments.map(s=>s.net??""),...(board.copperZones??[]).map(z=>z.net??"")].filter(Boolean))].sort():[];
@@ -209,6 +216,7 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
       {PCB_1914.map(b=><Button key={b.id} size="sm" variant={!local&&entry.id===b.id?"primary":"quiet"} onClick={()=>{setLocal(null);setEntry(b);}}>{b.label}</Button>)}
       <input type="file" accept=".glb,model/gltf-binary" ref={picker} className="sr-only" aria-label="Abrir GLB" onChange={e=>{const f=e.target.files?.[0];if(f)setLocal(f);e.target.value="";}}/>
       <Button variant="quiet" size="sm" onClick={()=>picker.current?.click()}><FolderOpen className="size-4"/> Abrir GLB</Button>
+      {onLock&&<Button variant="quiet" size="sm" onClick={onLock}><LockKeyhole className="size-4"/> Bloquear 3D</Button>}
       {!local&&<Button variant="quiet" size="sm" disabled={busy} onClick={()=>void openBoard()}><Layers className="size-4"/> {busy?"Abriendo…":"Boardview 2D"}</Button>}
     </header>
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -220,12 +228,12 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
           <Button size="sm" variant="quiet" aria-label="Acercar" disabled={loading||!!error} onClick={()=>actions.current?.zoom(.75)}><ZoomIn className="size-4"/></Button>
           <Button size="sm" variant="quiet" aria-label="Alejar" disabled={loading||!!error} onClick={()=>actions.current?.zoom(1.33)}><ZoomOut className="size-4"/></Button>
           <Button size="sm" variant="quiet" disabled={loading||!refs.length} aria-pressed={showComponents} onClick={()=>{actions.current?.components(!showComponents);setShowComponents(!showComponents);}}>{showComponents?"Ocultar componentes":"Mostrar componentes"}</Button>
-          {!local&&<Button size="sm" variant={xray?"primary":"quiet"} disabled={!diagnostic} aria-pressed={xray} onClick={()=>setXray(!xray)}>Rayos X</Button>}
+          {!local&&<Button size="sm" variant={xray?"primary":"quiet"} disabled={!diagnostic} aria-pressed={xray} onClick={()=>setXray(v=>!v)}>Rayos X</Button>}
           <Button size="sm" variant="quiet" aria-label="Pantalla completa" onClick={()=>{if(document.fullscreenElement)void document.exitFullscreen();else void host.current?.parentElement?.requestFullscreen();}}><Maximize2 className="size-4"/></Button>
         </div>
         <div ref={host} className="min-h-0 flex-1 bg-[#101820]"/>
         {(loading||error)&&<div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6"><div className="max-w-md rounded-xl border border-border bg-bg-elevated p-5 text-center shadow-xl" role={error?"alert":"status"}>{error||"Cargando geometría 3D… "+status}</div></div>}
-        <footer className="border-t border-border bg-bg-elevated px-3 py-2 text-xs text-muted">Arrastrar: rotar · Rueda: zoom · Botón derecho: desplazar · Clic: componente, pad o pista · Rayos X: ver capas ocultas</footer>
+        <footer className="border-t border-border bg-bg-elevated px-3 py-2 text-xs text-muted">Arrastrar: rotar · Rueda: zoom · Botón derecho: desplazar · Clic: componente, pad o pista · Rayos X: control manual de capas ocultas</footer>
       </div>
       <aside className="flex max-h-[40vh] w-full shrink-0 flex-col overflow-y-auto border-t border-border bg-bg-elevated md:max-h-none md:w-[300px] md:border-l md:border-t-0">
         <div className="border-b border-border p-3">
@@ -234,7 +242,7 @@ export default function Pcb3D({ onBoard }: {onBoard: (entry:Pcb1914, reference:s
           {!local&&board&&<p className="mt-1 text-xs text-muted">{board.parts.length} huellas en PCB · las huellas sin modelo 3D no se reconstruyen. <a className="text-cyan-300 underline" href={ROOT+"COBERTURA.md"} target="_blank" rel="noreferrer">Cobertura</a></p>}
         </div>
         {!local&&<div className="border-b border-border p-3 space-y-2">
-          <div className="flex items-center justify-between"><h3 className="font-semibold text-cyan-300">Seguimiento de red</h3>{net&&<button className="text-xs text-muted hover:text-white" onClick={()=>{setNet("");setXray(false);}}>Limpiar</button>}</div>
+          <div className="flex items-center justify-between"><h3 className="font-semibold text-cyan-300">Seguimiento de red</h3>{net&&<button className="text-xs text-muted hover:text-white" onClick={()=>setNet("")}>Limpiar</button>}</div>
           <p className="text-xs text-muted">{diagnostic?"Coordenadas y capas del KiCad original":loading?"Validando modelo…":"Seguimiento no disponible: alineación o capas sin confirmar."}</p>
           <input className="w-full rounded border border-border bg-bg p-2 text-xs" aria-label="Buscar red" placeholder="Buscar señal, GND, VCC…" value={netQuery} onChange={e=>setNetQuery(e.target.value)} />
           <select aria-label="Seleccionar red" className="w-full rounded border border-border bg-bg p-2 text-xs" disabled={!diagnostic} value={net} onChange={e=>chooseNet(e.target.value)}><option value="">Selecciona una red</option>{net&&!net.toLowerCase().includes(netQuery.toLowerCase())&&<option value={net}>{net}</option>}{networks.filter(n=>n.toLowerCase().includes(netQuery.toLowerCase())).map(n=><option key={n} value={n}>{n}</option>)}</select>

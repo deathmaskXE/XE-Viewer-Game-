@@ -64,6 +64,10 @@ export function prepare(board: Board): Prepared {
     touchNet(nail.net)?.nails.push(index);
   });
 
+  // Some boardviews supply routes without pins; keep those real nets searchable.
+  for(const segment of board.segments)if(segment.net)touchNet(segment.net);
+  for(const zone of board.copperZones??[])if(zone.net)touchNet(zone.net);
+
   const parts: PartBox[] = board.parts.map((part, index) => {
     const box = emptyBounds();
     for (const pinIndex of pinsByPart[index]) {

@@ -8,6 +8,13 @@ export type BoardLayerState = Record<string, boolean>;
 export const DEFAULT_BOARD_LAYERS: BoardLayerState = { components: true, pads: true, vias: true, outline: true, zones: true };
 export const BOARD_LAYER_NAMES: Record<string,string> = {components:"Componentes",topCopper:"TOP · frontal",bottomCopper:"BOTTOM · trasera",pads:"Pads y pines",vias:"Vías y testpoints",outline:"Contorno",zones:"Planos / zonas",topSilk:"TOP SILK",bottomSilk:"BOTTOM SILK",unclassified:"Sin capa indicada"};
 export const TRACE_COLORS: Record<LayerRole,string> = {top:"#ff252b",bottom:"#00e7ff",inner:"#ffe135",unknown:"#a9b2bb",graphic:"#39433a"};
+// Selection is a separate visual stroke; never replace the source copper color.
+export const TRACE_SELECTION_OUTLINE = "#102a56";
+export const TRACE_OUTLINE_PX = .7;
+/** 3D border per side in meters, kept thin relative to the displayed copper width. */
+export function traceOutlineMeters(width:number):number {
+  return Math.min(.000035,width*.24);
+}
 export const ROLE_LABEL: Record<LayerRole,string> = {top:"Frontal",bottom:"Trasera",inner:"Interna",unknown:"Sin confirmar",graphic:"Gráfica"};
 
 export function namedRole(layer?:string):LayerRole {
@@ -97,4 +104,11 @@ export function getLayerRows(board:Board,assignments:LayerAssignments={},view:Si
     if(ai>=0&&bi>=0&&ai!==bi)return view==="bottom"?bi-ai:ai-bi;
     return a.label.localeCompare(b.label,undefined,{numeric:true});
   });
+}
+
+/** The picked electrical network remains complete even when unrelated copper is filtered. */
+export function selectedRouteVisible(board:Pick<Board,"format"|"copperStack">,segment:Pick<BoardSegment,"layer"|"side"|"net">,net:string|null|undefined,view:Side,paired:boolean,assignments:LayerAssignments={}):boolean {
+  if(!net||segment.net!==net)return false;
+  const role=segmentRole(board,segment,assignments);
+  return role!=="graphic"&&(!paired||role==="inner"||role==="unknown"||role===view);
 }

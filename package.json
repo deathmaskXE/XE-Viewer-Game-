@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/lib/board/parse.test.ts src/lib/bench/folder.test.ts src/lib/bench/text-chunks.test.ts"
+    "test": "node --experimental-strip-types --test src/lib/board/parse.test.ts src/lib/bench/folder.test.ts src/lib/bench/text-chunks.test.ts",
+    "protect:3d": "npm run build && node scripts/protect-3d.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.3.0",

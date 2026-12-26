@@ -1,12 +1,13 @@
 import * as THREE from "three";
+import type { AssetResolver } from "@/lib/board/protected3d";
 import type { Board } from "@/lib/board/types";
 import { boardPointToWorld, netGeometry } from "@/lib/board/route3d";
-import { layerRole, TRACE_COLORS } from "@/lib/board/layers";
+import { layerRole, TRACE_COLORS, TRACE_SELECTION_OUTLINE, traceOutlineMeters } from "@/lib/board/layers";
 
 type SurfaceInfo={size:[number,number];bbox:[number,number,number,number]};
 export type Surfaces={top:SurfaceInfo;bottom:SurfaceInfo};
-export async function prepareBoardSkin(root:THREE.Object3D,components:Set<THREE.Object3D>,base:string,file:string){
-  const manifest:Record<string,Surfaces>=await fetch(base+"surfaces.json").then(r=>{if(!r.ok)throw Error("Superficies no disponibles");return r.json();});
+export async function prepareBoardSkin(root:THREE.Object3D,components:Set<THREE.Object3D>,base:string,file:string,resolveAsset:AssetResolver,signal?:AbortSignal){
+  const manifest:Record<string,Surfaces>=await fetch(base+"surfaces.json",{signal}).then(r=>{if(!r.ok)throw Error("Superficies no disponibles");return r.json();});
   const data=manifest[file];if(!data)throw Error("Superficies no disponibles");
   const body:THREE.Mesh[]=[],hidden:THREE.Mesh[]=[],componentMaterials=new Set<THREE.MeshStandardMaterial>();
   root.updateMatrixWorld(true);
@@ -21,7 +22,10 @@ export async function prepareBoardSkin(root:THREE.Object3D,components:Set<THREE.
   });
   if(!body.length)throw Error("No se encontró el laminado original");
   const bounds=new THREE.Box3();body.forEach(m=>bounds.expandByObject(m));
-  const textures=await Promise.all((["top","bottom"] as const).map(side=>new THREE.TextureLoader().loadAsync(base+file+"_"+side+".png")));
+  const textures=await Promise.all((["top","bottom"] as const).map(async side=>{
+    const asset=await resolveAsset(file+"_"+side+".png",signal);
+    try{return await new THREE.TextureLoader().loadAsync(asset.url);}finally{asset.release();}
+  }));
   const skin=new THREE.Group();skin.name="Superficies ortográficas KiCad";
   const {min,max}=bounds;
   const surfaces:THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>[]=[];
@@ -59,10 +63,18 @@ export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean
     if(!layers.has(layer)||(!xray&&layerRole(board,layer)==="inner"))continue;
     const color=TRACE_COLORS[layerRole(board,layer)],items=g.segments.filter(s=>s.layer===layer);
     if(items.length){
-      const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),mat(color),items.length);
+      const boxes=new THREE.BoxGeometry(1,1,1);
+      const mesh=new THREE.InstancedMesh(boxes,mat(color),items.length);
+      const outline=new THREE.InstancedMesh(boxes,mat(TRACE_SELECTION_OUTLINE),items.length);
+      outline.name="Contorno fino · "+layer;
       items.forEach((s,i)=>{const a=point(s.x1,s.y1,layer),b=point(s.x2,s.y2,layer),dir=b.clone().sub(a);
-        dummy.position.copy(a).add(b).multiplyScalar(.5);dummy.quaternion.setFromUnitVectors(axis,dir.clone().normalize());dummy.scale.set(Math.max((s.width??0)/board.unitsPerMm/1000,.00008),Math.max((board.copperThicknessMm?.[layer]??.035)/1000,.000045),Math.max(dir.length(),.00004));dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
-      });mesh.renderOrder=12;mesh.computeBoundingSphere();group.add(mesh);
+        dummy.position.copy(a).add(b).multiplyScalar(.5);dummy.quaternion.setFromUnitVectors(axis,dir.clone().normalize());const width=Math.max((s.width??0)/board.unitsPerMm/1000,.00008),height=Math.max((board.copperThicknessMm?.[layer]??.035)/1000,.000045),length=Math.max(dir.length(),.00004);
+        dummy.scale.set(width,height,length);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
+        const edge=traceOutlineMeters(width);
+        // Keep centers/heights identical; the visual casing is only slightly wider/longer.
+        dummy.scale.set(width+2*edge,height,length+2*edge);dummy.updateMatrix();outline.setMatrixAt(i,dummy.matrix);
+      });outline.renderOrder=11.5;outline.computeBoundingSphere();group.add(outline);
+      mesh.renderOrder=12;mesh.computeBoundingSphere();group.add(mesh);
     }
     // Exact filled-polygon boundaries, rather than invented connections through a plane.
     const vertices:number[]=[];

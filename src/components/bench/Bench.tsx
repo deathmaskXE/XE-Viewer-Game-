@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { Pcb1914 } from "@/components/bench/Pcb3D";
-const Pcb3D = lazy(() => import("@/components/bench/Pcb3D"));
+const Pcb3D = lazy(() => import("@/components/bench/Pcb3DGate"));
 import {
   Crosshair,
   Eye,
@@ -30,11 +30,14 @@ import { TranslationPanel } from "@/components/bench/TranslationPanel";
 import { Viewport, type ViewportHandle } from "@/components/bench/Viewport";
 import { DEFAULT_BOARD_LAYERS, BOARD_LAYER_NAMES, TRACE_COLORS, ROLE_LABEL, defaultLayerVisible, getLayerRows, type BoardLayer, type BoardLayerState, type CopperRole, type LayerAssignments } from "@/lib/board/layers";
 import { prepare } from "@/lib/board/geometry";
+import type { LinkedCamera } from "@/lib/board/camera";
 import { UNIT_PRESETS } from "@/lib/board/units";
 import type { Side } from "@/lib/board/types";
 import { cn } from "@/lib/cn";
 import { useActiveProject, useBench } from "@/lib/bench/store";
 import { openFolderPicker, readDroppedFiles } from "@/lib/bench/folder";
+
+const EMPTY_LAYER_ASSIGNMENTS:LayerAssignments={};
 
 function sideLabel(side: Side): string {
   if (side === "top") return "Sup";
@@ -43,9 +46,7 @@ function sideLabel(side: Side): string {
 }
 
 export function Bench() {
-  const [syncedZoom, setSyncedZoom] = useState<{ zoom: number; x: number; y: number; token: number } | null>(null);
-  const syncZoom = (zoom: number, point: { x: number; y: number }) => setSyncedZoom(previous => ({ zoom, ...point, token: (previous?.token ?? 0) + 1 }));
-  const [panSync, setPanSync] = useState<{ dx: number; dy: number; token: number; source: "front" | "rear" } | null>(null);
+  const [linkedCamera,setLinkedCamera]=useState<LinkedCamera|null>(null);
   const [diagramLayout, setDiagramLayout] = useState<"full" | "split">("full");
   const [leftDiagramId, setLeftDiagramId] = useState<string | null>(null);
   const [rightDiagramId, setRightDiagramId] = useState<string | null>(null);
@@ -74,21 +75,21 @@ export function Bench() {
       setPaneChooser(null);
     }
   };
-  const [boardCursor, setBoardCursor] = useState<{ x: number; y: number } | null>(null);
 
   const boot = useBench((state) => state.boot);
   const ready = useBench((state) => state.ready);
   const importing = useBench((state) => state.importing);
   const projects = useBench((state) => state.projects);
   const project = useActiveProject();
-  useEffect(() => { setBoardCursor(null); setSyncedZoom(null); setPanSync(null); setLeftDiagramId(null); setRightDiagramId(null); setDiagramLayout("full"); }, [project?.id]);
+  useEffect(() => { setLinkedCamera(previous=>previous?.projectId===project?.id?previous:null); setLeftDiagramId(null); setRightDiagramId(null); setDiagramLayout("full"); }, [project?.id]);
   const urls = useBench((state) => state.urls);
   const side = useBench((state) => state.side);
   const rearOpen = side === "both";
+  useEffect(()=>{if(!rearOpen)setLinkedCamera(null);},[rearOpen]);
   const [syncLayers, setSyncLayers] = useState(false);
   const [frontLayers, setFrontLayers] = useState<BoardLayerState>({...DEFAULT_BOARD_LAYERS});
   const [rearLayers, setRearLayers] = useState<BoardLayerState>({...DEFAULT_BOARD_LAYERS});
-  const layerAssignments:LayerAssignments=project?.layerAssignments??{};
+  const layerAssignments:LayerAssignments=project?.layerAssignments??EMPTY_LAYER_ASSIGNMENTS;
   const assignLayer=useBench(state=>state.assignLayer);
   useEffect(()=>{setFrontLayers({...DEFAULT_BOARD_LAYERS});setRearLayers({...DEFAULT_BOARD_LAYERS});},[project?.id]);
   const setBoardLayer = (face: "front" | "rear", key: BoardLayer, value: boolean) => {
@@ -99,7 +100,7 @@ export function Bench() {
   const layerControls = (face: "front" | "rear") => {
     if(!board)return null;
     const view=face==="front"?"top":"bottom";
-    const rows=getLayerRows(board,layerAssignments,view).filter(r=>r.key!=="outline");
+    const rows=face==="front"?frontLayerRows:rearLayerRows;
     const routing=rows.filter(r=>r.role!=="graphic");
     const graphics=rows.filter(r=>r.role==="graphic");
     const state=face==="front"?frontLayers:rearLayers;
@@ -300,20 +301,22 @@ export function Bench() {
 
   const board = project?.board ?? null;
   const boardTools = Boolean(board || project?.overlays.length);
-  const prep = board ? prepare(board) : null;
+  const prep = useMemo(()=>board?prepare(board):null,[board]);
+  const frontLayerRows=useMemo(()=>board?getLayerRows(board,layerAssignments,"top").filter(r=>r.key!=="outline"):[],[board,layerAssignments]);
+  const rearLayerRows=useMemo(()=>board?getLayerRows(board,layerAssignments,"bottom").filter(r=>r.key!=="outline"):[],[board,layerAssignments]);
   const q = query.trim().toLowerCase();
-  const partRows =
+  const partRows =useMemo(()=>
     board?.parts
       .map((part, index) => ({ part, index }))
       .filter(
         ({ part }) =>
           !q || part.name.toLowerCase().includes(q) || (part.device ?? "").toLowerCase().includes(q),
       )
-      .slice(0, 150) ?? [];
-  const netRows =
+      .slice(0, 150) ?? [],[board,q]);
+  const netRows =useMemo(()=>
     q && prep
       ? [...prep.nets.keys()].filter((name) => name.toLowerCase().includes(q)).slice(0, 40)
-      : [];
+      : [],[q,prep]);
   const activeOverlay = project?.overlays.find((overlay) => overlay.id === activeOverlayId) ?? null;
   const translationOverlay = project?.overlays.find((overlay) => overlay.id === translationOverlayId) ?? null;
   const activeDiagram = project?.diagrams.find((diagram) => diagram.id === activeDiagramId) ?? null;
@@ -334,7 +337,7 @@ export function Bench() {
     setActiveDiagram(id);
   };
   const selected = selectedPart != null ? board?.parts[selectedPart] : null;
-  const selectedPins = board && selectedPart != null ? board.pins.filter((pin) => pin.part === selectedPart) : [];
+  const selectedPins = useMemo(()=>board && selectedPart != null ? board.pins.filter((pin) => pin.part === selectedPart) : [],[board,selectedPart]);
   const nail = selectedNail != null ? board?.nails[selectedNail] : null;
   const boardWidth = prep ? Math.max(1, prep.bounds.maxX - prep.bounds.minX) : 1;
   const unitId = UNIT_PRESETS.find((preset) => Math.abs(preset.unitsPerMm - (project?.unitsPerMm ?? 0)) < 1e-4)?.id ?? "mil";
@@ -671,7 +674,7 @@ export function Bench() {
                 <p>Placa: KiCad (.kicad_pcb y .kicad_mod), .bin con contenido compatible, .brd (con o sin cifra de OpenBoardView), BRD2, .bvr, .pcb de XinZhiZao, GenCAD, ASCII de Altium, CSV y JSON.</p>
                 <p>Una imagen abierta sola se muestra como documento. Si eliges una placa y una imagen juntas, la imagen se alinea como overlay. También abre PDF, SVG y Photoshop (.psd, .psb).</p>
                 <p>Abrir carpeta muestra sus imágenes y PDF como una galería, incluso dentro de subcarpetas. No requiere ZIP.</p>
-                <p>Toca una pista o un pin: la red se resalta conservando el color de su capa física. En un Photoshop, abre el panel de la derecha para ver y ocultar capas.</p>
+                <p>Toca una pista o un pin: su recorrido completo se resalta delante y detrás, conservando el color de cada capa física. Las cámaras de Dos caras siguen las mismas coordenadas. En un Photoshop, abre el panel de la derecha para ver y ocultar capas.</p>
                 <p>Rueda zoom. Arrastrar mueve. F encuadra. 1 2 3 cambian de cara. M espejo. N navegar, V mover overlay, C medir. / buscar.</p>
               </div>
             </details>
@@ -697,15 +700,12 @@ export function Bench() {
                   layers={side==="bottom"?rearLayers:frontLayers}
                   layerAssignments={layerAssignments}
                   ref={viewRef}
-                  syncedZoom={rearOpen ? syncedZoom : null}
-                  syncedPan={rearOpen ? panSync : null}
-                  panSource="front"
-                  onPanSync={rearOpen ? (dx, dy) => setPanSync({dx,dy,source:"front",token:Date.now()+Math.random()}) : undefined}
-                  onZoomSync={rearOpen ? syncZoom : undefined}
+                  linked={rearOpen}
+                  linkedCamera={rearOpen ? linkedCamera : null}
+                  pane="front"
+                  onCameraSync={rearOpen ? setLinkedCamera : undefined}
                   viewSide={board ? (rearOpen ? "top" : side === "bottom" ? "bottom" : "top") : undefined}
                   viewMirror={rearOpen && board ? false : undefined}
-                  marker={rearOpen ? boardCursor : null}
-                  onCursor={setBoardCursor}
                   board={board}
                   projectId={project?.id ?? null}
                   overlays={project?.overlays ?? []}
@@ -719,7 +719,7 @@ export function Bench() {
               {rearOpen && board ? <section className="flex min-w-0 flex-1 flex-col border-l border-border bg-bg-elevated">
                 <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Inferior · cyan</h2>
                 {layerControls("rear")}
-                {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={rearLayers} layerAssignments={layerAssignments} syncedZoom={syncedZoom} onZoomSync={syncZoom} syncedPan={panSync} panSource="rear" onPanSync={(dx,dy) => setPanSync({dx,dy,source:"rear",token:Date.now()+Math.random()})} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} marker={boardCursor} onCursor={setBoardCursor} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
+                {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={rearLayers} layerAssignments={layerAssignments} linked linkedCamera={linkedCamera} pane="rear" onCameraSync={setLinkedCamera} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
               </section> : null}
               {!board && ready && !project?.folder && (project?.overlays.length ?? 0) === 0 && (project?.diagrams.length ?? 0) === 0 ? (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center">

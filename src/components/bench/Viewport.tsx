@@ -4,6 +4,7 @@ import type { Board, BoardSegment, Side } from "@/lib/board/types";
 import { formatMm, formatSpan } from "@/lib/board/units";
 import type { OverlayRecord, Tool, ViewSide } from "@/lib/bench/model";
 import { useBench } from "@/lib/bench/store";
+import { captureCamera, followCamera, projectCameraPoint, anchorCameraPoint, rotateScreenPoint, type LinkedCamera, type CameraPane } from "@/lib/board/camera";
 
 export type ViewportHandle = {
   fit: () => void;
@@ -12,7 +13,7 @@ export type ViewportHandle = {
   panBy: (dx: number, dy: number) => void;
 };
 
-import { DEFAULT_BOARD_LAYERS, segmentLayerVisible, segmentRole, TRACE_COLORS, traceLayerLabel, type BoardLayerState, type LayerAssignments, type LayerRole } from "@/lib/board/layers";
+import { DEFAULT_BOARD_LAYERS, segmentLayerVisible, segmentRole, selectedRouteVisible, TRACE_COLORS, TRACE_SELECTION_OUTLINE, TRACE_OUTLINE_PX, traceLayerLabel, type BoardLayerState, type LayerAssignments, type LayerRole } from "@/lib/board/layers";
 const isGround = (net?: string) => /(?:^|[^a-z0-9])(?:[adp]?gnd|ground|vss)(?:$|[^a-z0-9])/i.test(net ?? "");
 type Props = {
   board: Board | null;
@@ -23,16 +24,13 @@ type Props = {
   urls: Record<string, string>;
   unitsPerMm: number;
   ref?: Ref<ViewportHandle>;
-  syncedPan?: { dx: number; dy: number; token: number; source: "front" | "rear" } | null;
-  panSource?: "front" | "rear";
-  onPanSync?: (dx: number, dy: number) => void;
-  syncedZoom?: { zoom: number; x: number; y: number; token: number } | null;
-  onZoomSync?: (zoom: number, point: { x: number; y: number }) => void;
+  linked?: boolean;
+  pane?: CameraPane;
+  linkedCamera?: LinkedCamera | null;
+  onCameraSync?: (snapshot:LinkedCamera)=>void;
   strictFace?: boolean;
   viewSide?: ViewSide;
   viewMirror?: boolean;
-  marker?: { x: number; y: number } | null;
-  onCursor?: (point: { x: number; y: number }) => void;
 };
 
 const PAL = {
@@ -53,16 +51,15 @@ const PAL = {
 
 type Cam = { x: number; y: number; zoom: number };
 
-export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignments = {}, projectId, overlays, urls, unitsPerMm, ref, viewSide, viewMirror, marker, onCursor, strictFace = false, syncedZoom, onZoomSync, syncedPan, panSource, onPanSync }: Props) {
+export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignments = {}, projectId, overlays, urls, unitsPerMm, ref, viewSide, viewMirror, strictFace = false, linked=false, pane="front", linkedCamera=null, onCameraSync }: Props) {
   const layerRef = useRef(layers);
   layerRef.current = layers;
   const assignmentRef = useRef(layerAssignments);
   assignmentRef.current = layerAssignments;
-  const eligibleTrace=(b:Board,s:BoardSegment,v:Side)=>segmentRole(b,s,assignmentRef.current)!=="graphic"&&segmentLayerVisible(b,s,layerRef.current,v,assignmentRef.current);
-  const panSyncRef = useRef(onPanSync);
-  panSyncRef.current = onPanSync;
-  const zoomSyncRef = useRef(onZoomSync);
-  zoomSyncRef.current = onZoomSync;
+  const linkedRef=useRef({linked,pane,snapshot:linkedCamera,onCameraSync,projectId});
+  linkedRef.current={linked,pane,snapshot:linkedCamera,onCameraSync,projectId};
+  const routeVisible=(b:Board,s:Pick<BoardSegment,"layer"|"side"|"net">,v:Side)=>selectedRouteVisible(b,s,latest.current.selectedNet,v,linkedRef.current.linked,assignmentRef.current);
+  const eligibleTrace=(b:Board,s:BoardSegment,v:Side)=>segmentRole(b,s,assignmentRef.current)!=="graphic"&&(segmentLayerVisible(b,s,layerRef.current,v,assignmentRef.current)||routeVisible(b,s,v));
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const cam = useRef<Cam>({ x: 0, y: 0, zoom: 1 });
@@ -82,8 +79,8 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   const side = viewSide ?? storedSide;
   const storedMirror = useBench((state) => state.mirror);
   const mirror = viewMirror ?? storedMirror;
-  const markerRef = useRef(marker);
-  markerRef.current = marker;
+  const markerRef=useRef<{x:number;y:number}|null>(null);
+  markerRef.current=linked&&linkedCamera?.projectId===projectId?linkedCamera.cursor?.world??null:null;
   const tool = useBench((state) => state.tool);
   const selectedPart = useBench((state) => state.selectedPart);
   const selectedNail = useBench((state) => state.selectedNail);
@@ -256,13 +253,15 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     drawOverlays(false);
 
     // Only explicit filled polygons from KiCad/JSON; no fabricated copper planes.
-    if(layerRef.current.zones!==false)for(const zone of live.copperZones??[]){
-      if(!segmentLayerVisible(live,zone,layerRef.current,current.side,assignmentRef.current))continue;
+    for(const zone of live.copperZones??[]){
+      const selected=routeVisible(live,zone,current.side);
+      if(!selected&&(layerRef.current.zones===false||!segmentLayerVisible(live,zone,layerRef.current,current.side,assignmentRef.current)))continue;
       const role=segmentRole(live,zone,assignmentRef.current);
       const hot=Boolean(current.selectedNet&&zone.net===current.selectedNet);
       ctx.save();ctx.beginPath();zone.points.forEach((pt,i)=>{const p=project(pt.x,pt.y);if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);});
       ctx.closePath();ctx.fillStyle=TRACE_COLORS[role];ctx.globalAlpha=hot ? .32 : .13;ctx.fill("evenodd");
-      ctx.strokeStyle=TRACE_COLORS[role];ctx.globalAlpha=hot ? .75 : .4;ctx.lineWidth=hot?1.5:.7;ctx.stroke();ctx.restore();
+      if(hot){ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.globalAlpha=1;ctx.lineWidth=1.5+2*TRACE_OUTLINE_PX;ctx.stroke();}
+      ctx.strokeStyle=TRACE_COLORS[role];ctx.globalAlpha=hot ? 1 : .4;ctx.lineWidth=hot?1.5:.7;ctx.stroke();ctx.restore();
     }
 
     const underlay = current.overlays.some((overlay) => overlay.visible && !overlay.above);
@@ -305,7 +304,6 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     });
 
     const netOn = Boolean(current.selectedNet);
-    const selectedGround = /(?:^|[^a-z0-9])(?:[adp]?gnd|ground|vss)(?:$|[^a-z0-9])/i.test(current.selectedNet ?? "");
     if (layerRef.current.outline && live.outline.length > 1) {
       ctx.beginPath();
       live.outline.forEach((point, index) => {
@@ -324,10 +322,10 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       // Preserve actual layer, width and net. Current face is painted last.
       const batches = new Map<string, {path:Path2D;width:number;hot:boolean;role:LayerRole}>();
       for (const segment of live.segments) {
-        if (!segmentLayerVisible(live,segment,layerRef.current,current.side,assignmentRef.current)) continue;
+        if (!segmentLayerVisible(live,segment,layerRef.current,current.side,assignmentRef.current)&&!routeVisible(live,segment,current.side)) continue;
         const role=segmentRole(live,segment,assignmentRef.current);
         const a=project(segment.x1,segment.y1),b=project(segment.x2,segment.y2);
-        const hot=Boolean(role!=="graphic"&&hotNet&&!selectedGround&&segment.net===hotNet);
+        const hot=Boolean(role!=="graphic"&&hotNet&&segment.net===hotNet);
         const width=Math.max(.55,segment.width?segment.width*cam.current.zoom:1);
         const key=`${role}:${hot}:${width}`;
         let batch=batches.get(key);
@@ -338,11 +336,16 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       const near:LayerRole=current.side==="bottom"?"bottom":"top";
       const order:LayerRole[]=["graphic","unknown",other,"inner",near];
       ctx.globalAlpha=1;ctx.shadowBlur=0;ctx.lineCap="round";ctx.lineJoin="round";
-      for(const hot of [false,true])for(const role of order)for(const batch of batches.values()){
-        if(batch.hot!==hot||batch.role!==role)continue;
-        if(hot){ctx.strokeStyle="#ffffff";ctx.lineWidth=Math.max(2.7,batch.width+2);ctx.stroke(batch.path);}
-        ctx.strokeStyle=TRACE_COLORS[role];ctx.lineWidth=hot?Math.max(1.6,batch.width):batch.width;
-        ctx.stroke(batch.path);
+      for(const hot of [false,true])for(const role of order){
+        const visible=[...batches.values()].filter(batch=>batch.hot===hot&&batch.role===role);
+        // Draw all casings first, so joins stay continuous without dark seams.
+        if(hot)for(const batch of visible){
+          ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.max(1.6,batch.width)+2*TRACE_OUTLINE_PX;ctx.stroke(batch.path);
+        }
+        for(const batch of visible){
+          ctx.strokeStyle=TRACE_COLORS[role];ctx.lineWidth=hot?Math.max(1.6,batch.width):batch.width;
+          ctx.stroke(batch.path);
+        }
       }
       ctx.lineWidth = 1;
     }
@@ -504,34 +507,38 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     requestDraw();
   };
 
+  const emitCamera=(point=markerRef.current)=>{
+    const state=linkedRef.current;
+    if(!state.linked||!state.onCameraSync||size.current.w<8||size.current.h<8)return;
+    markerRef.current=point;
+    const snapshot=captureCamera(state.projectId,state.pane,cam.current,size.current,latest.current.mirror,originX,rotation.current,point,fitZoom.current);
+    state.snapshot=snapshot;
+    state.onCameraSync(snapshot);
+    requestDraw();
+  };
+  const applyCamera=(snapshot:LinkedCamera)=>{
+    if(snapshot.projectId!==linkedRef.current.projectId||size.current.w<8||size.current.h<8)return;
+    const pose=followCamera(snapshot,size.current,latest.current.mirror,originX);
+    cam.current=pose.cam;rotation.current=pose.rotation;fitZoom.current=snapshot.fitZoom;markerRef.current=snapshot.cursor?.world??null;
+    userMoved.current=true;publishHud();requestDraw();
+  };
   const fit = () => {
     userMoved.current = false;
     if (!latest.current.prep) return;
     fitBox(latest.current.prep.bounds, 0.9, true);
+    emitCamera();
   };
+  useEffect(()=>{
+    if(!linked||!linkedCamera||linkedCamera.projectId!==projectId||linkedCamera.source===pane)return;
+    applyCamera(linkedCamera);
+  },[linked,linkedCamera,projectId,pane,mirror]);
 
-  const emitZoom = (fallback?: { x: number; y: number }) => {
-    zoomSyncRef.current?.(cam.current.zoom, markerRef.current ?? fallback ?? unproject(size.current.w / 2, size.current.h / 2));
+  const zoomAt=(factor:number,world:{x:number;y:number},screen:{x:number;y:number})=>{
+    const zoom=Math.min(800,Math.max(0.0002,cam.current.zoom*factor));
+    cam.current=anchorCameraPoint(world,screen,zoom,size.current,latest.current.mirror,originX,rotation.current);
+    userMoved.current=true;
+    emitCamera(world);publishHud();requestDraw();
   };
-  const emitPan = (dx: number, dy: number) => {
-    if (panSyncRef.current) panSyncRef.current(dx, dy);
-    else zoomSyncRef.current?.(cam.current.zoom, unproject(size.current.w / 2, size.current.h / 2));
-  };
-  useEffect(() => {
-    if (!syncedPan || syncedPan.source === panSource) return;
-    cam.current.x -= syncedPan.dx / cam.current.zoom;
-    cam.current.y += syncedPan.dy / cam.current.zoom;
-    userMoved.current = true;
-    requestDraw();
-  }, [syncedPan]);
-  useEffect(() => {
-    if (!syncedZoom) return;
-    cam.current.zoom = syncedZoom.zoom;
-    cam.current.x = latest.current.mirror ? originX * 2 - syncedZoom.x : syncedZoom.x;
-    cam.current.y = syncedZoom.y;
-    userMoved.current = true;
-    publishHud(); requestDraw();
-  }, [syncedZoom]);
 
   useImperativeHandle(ref, () => ({
     fit,
@@ -539,20 +546,22 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       rotation.current = (rotation.current + degrees + 360) % 360;
       if (latest.current.prep) fitBox(latest.current.prep.bounds, 0.9, true);
       else { publishHud(); requestDraw(); }
+      emitCamera();
     },
     zoomBy: (factor) => {
-      userMoved.current = true;
-      cam.current.zoom = Math.min(800, Math.max(0.0002, cam.current.zoom * factor));
-      emitZoom();
-      publishHud();
-      requestDraw();
+      const {w,h}=size.current,marker=markerRef.current;
+      const world=marker??unproject(w/2,h/2);
+      const screen=projectCameraPoint(world,cam.current,size.current,latest.current.mirror,originX,rotation.current);
+      const target={x:Math.min(w-20,Math.max(20,screen.x)),y:Math.min(h-20,Math.max(20,screen.y))};
+      zoomAt(factor,world,target);
     },
     panBy: (dx, dy) => {
-      const mirrorOn = latest.current.mirror;
+      const marker=markerRef.current;
+      const screen=marker?project(marker.x,marker.y):null;
       cam.current.x -= dx / cam.current.zoom;
       cam.current.y += dy / cam.current.zoom;
       userMoved.current = true;
-      emitPan(dx, dy);
+      emitCamera(screen?unproject(screen.x,screen.y):null);
       requestDraw();
     },
   }));
@@ -569,9 +578,15 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       }
       size.current = { w: rect.width, h: rect.height };
       const key = projectId ?? "";
-      if (rect.width > 8 && rect.height > 8 && latest.current.prep && !userMoved.current) {
+      const state=linkedRef.current,snapshot=state.snapshot;
+      if(state.linked&&snapshot?.projectId===projectId&&rect.width>8&&rect.height>8){
+        // Recompute anchor against the new actual viewport size, not stale pixel deltas.
+        applyCamera(snapshot);
+        if(snapshot.source===state.pane)emitCamera(snapshot.cursor?.world??null);
+      } else if (rect.width > 8 && rect.height > 8 && latest.current.prep && !userMoved.current) {
         fitted.current = key;
         fitBox(latest.current.prep.bounds, 0.9, true);
+        if(state.linked&&state.pane==="front")emitCamera();
       } else requestDraw();
     };
     const observer = new ResizeObserver(applySize);
@@ -586,8 +601,24 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     fitted.current = null;
     if (!prep || size.current.w < 8) return;
     fitted.current = projectId ?? "";
-    fitBox(prep.bounds, 0.9, true);
+    const state=linkedRef.current;
+    if(state.linked&&state.snapshot?.projectId===projectId)applyCamera(state.snapshot);
+    else {
+      fitBox(prep.bounds, 0.9, true);
+      if(state.linked&&state.pane==="front")emitCamera();
+    }
   }, [projectId, prep]);
+
+  // Opening the split view uses the current front camera, not a stale prior split.
+  useEffect(()=>{
+    if(!linked||pane!=="front"||!prep)return;
+    const rect=wrapRef.current?.getBoundingClientRect();
+    if(rect&&rect.width>8&&rect.height>8){
+      size.current={w:rect.width,h:rect.height};
+      if(!userMoved.current)fitBox(prep.bounds,.9,true);
+      emitCamera();
+    }
+  },[linked,pane,projectId,prep]);
 
   useEffect(() => {
     images.current.clear();
@@ -623,17 +654,17 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   }, [overlays, urls, projectId]);
 
   useEffect(() => {
-    if (!prep || zoomRequest.token === 0) return;
+    if (!prep || zoomRequest.token === 0 || (linkedRef.current.linked&&linkedRef.current.pane==="rear")) return;
     if (zoomRequest.target === "board") fit();
     else {
       const box = prep.parts[zoomRequest.target];
-      if (box) fitBox(box, 0.72);
+      if (box) {fitBox(box, 0.72);emitCamera({x:box.cx,y:box.cy});}
     }
   }, [zoomRequest.token]);
 
   useEffect(() => {
     requestDraw();
-  }, [board, overlays, side, mirror, tool, selectedPart, selectedNail, selectedNet, activeOverlayId, measureA, measureB, urls, marker]);
+  }, [board, overlays, side, mirror, tool, selectedPart, selectedNail, selectedNet, activeOverlayId, measureA, measureB, urls, linkedCamera]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -650,15 +681,10 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
         return;
       }
       const before = unproject(sx, sy);
-      userMoved.current = true;
       const factor = Math.exp(-event.deltaY * 0.00115);
-      cam.current.zoom = Math.min(800, Math.max(0.0002, cam.current.zoom * factor));
-      const mirrored = current.mirror ? originX * 2 - before.x : before.x;
-      cam.current.x = mirrored - (sx - size.current.w / 2) / cam.current.zoom;
-      cam.current.y = before.y + (sy - size.current.h / 2) / cam.current.zoom;
-      emitZoom(before);
-      publishHud();
-      requestDraw();
+      zoomAt(factor,before,{x:event.clientX-rect.left,y:event.clientY-rect.top});
+      setCursor(`${formatMm(before.x, latest.current.unitsPerMm)} , ${formatMm(before.y, latest.current.unitsPerMm)} mm`);
+      setHover(null);
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
@@ -718,6 +744,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     return null;
   };
 
+  const pinch=useRef<{dist:number;mid:{sx:number;sy:number}}|null>(null);
   const drag = useRef<{
     pointer: number;
     sx: number;
@@ -739,6 +766,14 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
         onPointerDown={(event) => {
           const point = localPoint(event);
           pointers.current.set(event.pointerId, point);
+          emitCamera(unproject(point.sx,point.sy));
+          if(pointers.current.size===2){
+            const [a,b]=[...pointers.current.values()];
+            pinch.current={dist:Math.hypot(a.sx-b.sx,a.sy-b.sy),mid:{sx:(a.sx+b.sx)/2,sy:(a.sy+b.sy)/2}};
+            if(drag.current)drag.current.moved=true;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            return;
+          }
           const overlayId = latest.current.tool === "overlay" ? hitOverlay(point.sx, point.sy) : null;
           if (overlayId) latest.current.setActiveOverlay(overlayId);
           drag.current = {
@@ -755,9 +790,46 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
         }}
         onPointerMove={(event) => {
           const point = localPoint(event);
-          pointers.current.set(event.pointerId, point);
-          const world = unproject(point.sx, point.sy);
-          onCursor?.(world);
+          if(pointers.current.has(event.pointerId))pointers.current.set(event.pointerId,point);
+          if(pointers.current.size===2&&pinch.current){
+            const [a,b]=[...pointers.current.values()];
+            const dist=Math.hypot(a.sx-b.sx,a.sy-b.sy),mid={sx:(a.sx+b.sx)/2,sy:(a.sy+b.sy)/2},prev=pinch.current;
+            if(prev.dist>0&&dist>0){
+              const world=unproject(prev.mid.sx,prev.mid.sy);
+              const p=rotateScreenPoint({x:mid.sx,y:mid.sy},size.current,rotation.current);
+              zoomAt(dist/prev.dist,world,p);
+              pinch.current={dist,mid};
+              if(drag.current)drag.current.moved=true;
+              setHover(null);
+            }
+            return;
+          }
+          const active=drag.current;
+          if(active&&active.pointer===event.pointerId){
+            const dx=point.sx-active.sx,dy=point.sy-active.sy;
+            if(!active.moved&&Math.hypot(dx,dy)>4){active.moved=true;userMoved.current=true;}
+            if(active.moved){
+              if(active.mode==="overlay"&&active.overlayId){
+                const overlay=latest.current.overlays.find(item=>item.id===active.overlayId);
+                if(overlay){
+                  const previous=unproject(active.lastX,active.lastY),next=unproject(point.sx,point.sy);
+                  latest.current.updateOverlay(overlay.id,{cx:overlay.cx+next.x-previous.x,cy:overlay.cy+next.y-previous.y});
+                }
+              }else{
+                cam.current.x-=(point.sx-active.lastX)/cam.current.zoom;
+                cam.current.y+=(point.sy-active.lastY)/cam.current.zoom;
+                requestDraw();
+              }
+              active.lastX=point.sx;active.lastY=point.sy;
+              const world=unproject(point.sx,point.sy);
+              emitCamera(world);
+              setCursor(`${formatMm(world.x,unitsPerMm)} , ${formatMm(world.y,unitsPerMm)} mm`);
+              setHover(null);
+              return;
+            }
+          }
+          const world=unproject(point.sx,point.sy);
+          emitCamera(world);
           setCursor(`${formatMm(world.x, unitsPerMm)} , ${formatMm(world.y, unitsPerMm)} mm`);
           if (latest.current.board && latest.current.prep && latest.current.tool !== "overlay") {
             const hit = pickAt(
@@ -779,59 +851,21 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
             setHover(label?{sx:event.clientX-(rect?.left??0),sy:event.clientY-(rect?.top??0),label}:null);
           } else setHover(null);
 
-          if (pointers.current.size === 2) {
-            const [a, b] = [...pointers.current.values()];
-            if (!a || !b || !drag.current) return;
-            const dist = Math.hypot(a.sx - b.sx, a.sy - b.sy);
-            const prev = drag.current.sx || dist;
-            if (prev > 0 && dist > 0) {
-              cam.current.zoom = Math.min(800, Math.max(0.0002, cam.current.zoom * (dist / prev)));
-              emitZoom(unproject((a.sx + b.sx) / 2, (a.sy + b.sy) / 2));
-              publishHud();
-              requestDraw();
-            }
-            drag.current.sx = dist;
-            drag.current.moved = true;
-            return;
-          }
-
-          const active = drag.current;
-          if (!active || active.pointer !== event.pointerId) return;
-          const dx = point.sx - active.sx;
-          const dy = point.sy - active.sy;
-          if (!active.moved && Math.hypot(dx, dy) > 4) {
-            active.moved = true;
-            userMoved.current = true;
-          }
-          if (!active.moved) return;
-          if (active.mode === "overlay" && active.overlayId) {
-            const overlay = latest.current.overlays.find((item) => item.id === active.overlayId);
-            if (!overlay) return;
-            const previous = unproject(active.lastX, active.lastY);
-            const next = unproject(point.sx, point.sy);
-            latest.current.updateOverlay(overlay.id, {
-              cx: overlay.cx + next.x - previous.x,
-              cy: overlay.cy + next.y - previous.y,
-            });
-          } else {
-            const mirrorOn = latest.current.mirror;
-            const movedX = point.sx - active.lastX;
-            const movedY = point.sy - active.lastY;
-            cam.current.x -= movedX / cam.current.zoom;
-            cam.current.y += movedY / cam.current.zoom;
-            emitPan(movedX, movedY);
-            requestDraw();
-          }
-          active.lastX = point.sx;
-          active.lastY = point.sy;
         }}
         onPointerUp={(event) => {
           pointers.current.delete(event.pointerId);
           const active = drag.current;
+          if(pinch.current){
+            pinch.current=null;
+            const remaining=[...pointers.current.entries()][0];
+            drag.current=remaining?{pointer:remaining[0],sx:remaining[1].sx,sy:remaining[1].sy,lastX:remaining[1].sx,lastY:remaining[1].sy,moved:true,mode:"pan",overlayId:null}:null;
+            return;
+          }
           drag.current = null;
           if (!active || active.moved || event.button === 1) return;
           const point = localPoint(event);
           const world = unproject(point.sx, point.sy);
+          emitCamera(world);
           const current = latest.current;
           if (current.tool === "measure" && current.board && current.prep) {
             const hit = pickAt(current.board, current.prep, world.x, world.y, current.side, 12 / cam.current.zoom);
@@ -870,8 +904,10 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
         }}
         onPointerCancel={(event) => {
           pointers.current.delete(event.pointerId);
+          pinch.current=null;
           drag.current = null;
         }}
+        onPointerLeave={()=>{if(!drag.current)setHover(null);}}
         onDoubleClick={(event) => {
           const point = localPoint(event);
           const world = unproject(point.sx, point.sy);
@@ -880,7 +916,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
           const hit = pickAt(current.board, current.prep, world.x, world.y, current.side, 10 / cam.current.zoom);
           if (hit.part != null) {
             const box = current.prep.parts[hit.part];
-            if (box) fitBox(box, 0.7);
+            if (box) {fitBox(box, 0.7);emitCamera({x:box.cx,y:box.cy});}
           } else fit();
         }}
         onContextMenu={(event) => event.preventDefault()}
@@ -894,7 +930,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
         </div>
       ) : null}
       <div className="pointer-events-none absolute bottom-2 left-3 font-mono text-xs text-muted">{hud}</div>
-      <div className="pointer-events-none absolute right-3 bottom-2 font-mono text-xs text-muted">{cursor}</div>
+      <div className="pointer-events-none absolute right-3 bottom-2 font-mono text-xs text-muted">{linked&&linkedCamera?.projectId===projectId&&linkedCamera.cursor?`${formatMm(linkedCamera.cursor.world.x,unitsPerMm)} , ${formatMm(linkedCamera.cursor.world.y,unitsPerMm)} mm`:cursor}</div>
     </div>
   );
 }
