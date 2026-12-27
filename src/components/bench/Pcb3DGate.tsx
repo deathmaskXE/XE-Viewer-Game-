@@ -1,10 +1,11 @@
+import type {SurfaceSelection} from "@/lib/board/route3d";
 import { useState } from "react";
 import { LockKeyhole } from "lucide-react";
 import Pcb3D,{type Pcb1914} from "./Pcb3D";
 import { Button } from "@/components/ui/button";
 import { plainAsset } from "@/lib/board/protected3d";
 
-export default function Pcb3DGate({onBoard}:{onBoard:(entry:Pcb1914,reference:string,net:string)=>Promise<void>}){
+export default function Pcb3DGate({onBoard}:{onBoard:(entry:Pcb1914,reference:string,net:string,selection?:SurfaceSelection|null)=>Promise<void>}){
   const [unlocked,setUnlocked]=useState(false);
   const [password,setPassword]=useState("");
   const [error,setError]=useState("");

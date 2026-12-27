@@ -73,6 +73,8 @@ export type Board = {
   layerAliases?: Record<string,string>;
   /** Copper center height in mm, relative to bare laminate bottom (KiCad GLB export convention). */
   copperHeightsMm?: Record<string,number>;
+  /** Declared overall PCB thickness when the source records it. */
+  thicknessMm?: number;
   copperThicknessMm?: Record<string,number>;
   parts: BoardPart[];
   pins: BoardPin[];

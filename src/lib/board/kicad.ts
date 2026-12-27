@@ -39,6 +39,8 @@ export function parseKicad(name: string, text: string): Board {
   if (standalone) root = ["kicad_pcb", root];
   if (root[0] !== "kicad_pcb") throw new Error("Abre la placa .kicad_pcb. Los esquemas y proyectos KiCad necesitan otro lector.");
   const board: Board = { name: name.replace(/\.[^.]+$/, ""), format: standalone ? "KiCad huella" : "KiCad", unitsPerMm: MIL_PER_MM, parts: [], pins: [], nails: [], segments: [], outline: [], outlineSegments: [], availableLayers: [], copperZones: [] };
+  const declaredThickness=number(child(child(root,"general"),"thickness"),1);
+  if(declaredThickness>0)board.thicknessMm=declaredThickness;
   const isCopperLayer=(s:string)=>/^(F|B|In\d+)\.Cu$/.test(s);
   const layerEntries=child(root,"layers").filter(Array.isArray) as Node[];
   const declaredCopper=layerEntries.map(e=>str(e,1)).filter(isCopperLayer);

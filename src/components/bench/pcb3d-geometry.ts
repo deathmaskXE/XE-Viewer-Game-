@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import type { AssetResolver } from "@/lib/board/protected3d";
 import type { Board } from "@/lib/board/types";
-import { boardPointToWorld, netGeometry } from "@/lib/board/route3d";
-import { layerRole, TRACE_COLORS, TRACE_SELECTION_OUTLINE, traceOutlineMeters } from "@/lib/board/layers";
+import { boardPointToWorld, netGeometry, type SurfaceSelection } from "@/lib/board/route3d";
+import { layerRole, TRACE_COLORS, TRACE_SELECTED_FILL, TRACE_SELECTION_OUTLINE, traceOutlineMeters } from "@/lib/board/layers";
 
 type SurfaceInfo={size:[number,number];bbox:[number,number,number,number]};
 export type Surfaces={top:SurfaceInfo;bottom:SurfaceInfo};
@@ -47,9 +47,9 @@ export async function prepareBoardSkin(root:THREE.Object3D,components:Set<THREE.
     for(const m of bodyMaterials){m.transparent=enabled;m.opacity=enabled?.12:1;m.depthWrite=!enabled;m.needsUpdate=true;}
   }};
 }
-export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean){
+export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean,selection?:SurfaceSelection|null){
   const group=new THREE.Group();group.name="Net: "+net;
-  const g=netGeometry(board,net),h=board.copperHeightsMm??{};
+  const g=netGeometry(board,net,selection),h=board.copperHeightsMm??{};
   const point=(x:number,y:number,layer:string)=>{
     const p=boardPointToWorld(board,{x,y},layer);
     // In opaque view, offset only the visual highlight outside the solder mask.
@@ -61,7 +61,7 @@ export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean
   const dummy=new THREE.Object3D(),axis=new THREE.Vector3(0,0,1);
   for(const layer of Object.keys(h)){
     if(!layers.has(layer)||(!xray&&layerRole(board,layer)==="inner"))continue;
-    const color=TRACE_COLORS[layerRole(board,layer)],items=g.segments.filter(s=>s.layer===layer);
+    const color=TRACE_SELECTED_FILL,items=g.segments.filter(s=>s.layer===layer);
     if(items.length){
       const boxes=new THREE.BoxGeometry(1,1,1);
       const mesh=new THREE.InstancedMesh(boxes,mat(color),items.length);
@@ -80,15 +80,20 @@ export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean
     const vertices:number[]=[];
     for(const zone of g.zones.filter(z=>z.layer===layer)){for(let i=0;i<zone.points.length;i++){const a=zone.points[i],b=zone.points[(i+1)%zone.points.length];vertices.push(...point(a.x,a.y,layer).toArray(),...point(b.x,b.y,layer).toArray());}}
     if(vertices.length){const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices,3));const z=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color,depthTest:!xray,depthWrite:false,transparent:true,opacity:.64,toneMapped:false}));z.renderOrder=11;group.add(z);}
+    const viaCaps=g.vias.filter(v=>v.layers?.includes(layer));
+    if(viaCaps.length){
+      const caps=new THREE.InstancedMesh(new THREE.CircleGeometry(1,24),new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:xray,depthWrite:false,depthTest:!xray,toneMapped:false}),viaCaps.length);
+      viaCaps.forEach((v,i)=>{dummy.position.copy(point(v.x,v.y,layer));dummy.position.y+=layer==="B.Cu"?-.00004:.00004;dummy.rotation.set(-Math.PI/2,0,0);const r=Math.max((v.diameter??0)/board.unitsPerMm/2000,.0001);dummy.scale.set(r,r,1);dummy.updateMatrix();caps.setMatrixAt(i,dummy.matrix);});caps.renderOrder=14;caps.computeBoundingSphere();group.add(caps);
+    }
     const pins=g.pins.filter(p=>p.layers?.includes(layer));
     if(pins.length){
-      const ring=new THREE.InstancedMesh(new THREE.RingGeometry(.69,1,20),new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:xray,depthWrite:false,depthTest:!xray,toneMapped:false}),pins.length);
-      pins.forEach((p,i)=>{dummy.position.copy(point(p.x,p.y,layer));dummy.position.y+=layer==="B.Cu"?-.000031:.000031;dummy.rotation.set(-Math.PI/2,0,0);const radius=Math.max(Math.min(p.size?.x??0,p.size?.y??0)/board.unitsPerMm/2000,.00013);dummy.scale.set(radius,radius,1);dummy.updateMatrix();ring.setMatrixAt(i,dummy.matrix);});ring.renderOrder=14;ring.computeBoundingSphere();group.add(ring);
+      const ring=new THREE.InstancedMesh(new THREE.CircleGeometry(1,24),new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:xray,depthWrite:false,depthTest:!xray,toneMapped:false}),pins.length);
+      pins.forEach((p,i)=>{dummy.position.copy(point(p.x,p.y,layer));dummy.position.y+=layer==="B.Cu"?-.000031:.000031;dummy.rotation.set(-Math.PI/2,0,0);const rx=Math.max((p.size?.x??0)/board.unitsPerMm/2000,.00013),ry=Math.max((p.size?.y??0)/board.unitsPerMm/2000,.00013);dummy.scale.set(rx,ry,1);dummy.updateMatrix();ring.setMatrixAt(i,dummy.matrix);});ring.renderOrder=14;ring.computeBoundingSphere();group.add(ring);
     }
   }
   if(xray&&g.vias.length){
     const vias=g.vias.filter(v=>v.layers?.some(l=>layers.has(l)));
-    const mesh=new THREE.InstancedMesh(new THREE.CylinderGeometry(1,1,1,10),mat("#f5faff"),vias.length);
+    const mesh=new THREE.InstancedMesh(new THREE.CylinderGeometry(1,1,1,10),mat(TRACE_SELECTED_FILL),vias.length);
     vias.forEach((v,i)=>{const a=point(v.x,v.y,v.layers![0]),b=point(v.x,v.y,v.layers![1]);const r=Math.max((v.diameter??0)/board.unitsPerMm/2000,.00007);dummy.position.copy(a).add(b).multiplyScalar(.5);dummy.rotation.set(0,0,0);dummy.scale.set(r,Math.max(Math.abs(a.y-b.y),.00005),r);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});mesh.renderOrder=13;mesh.computeBoundingSphere();group.add(mesh);
   }
   return group;

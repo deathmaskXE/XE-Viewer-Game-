@@ -905,6 +905,10 @@ function parseJson(name: string, text: string): Board {
       net:validString(s.net)?s.net:undefined,width:typeof s.width==="number"&&Number.isFinite(s.width)&&s.width>0?s.width:undefined,
       side:s.side==="top"||s.side==="bottom"||s.side==="both"?s.side:undefined})): [];
   board.segments=sanitizeSegments(source.segments);
+  if(typeof source.thicknessMm==="number"&&Number.isFinite(source.thicknessMm)&&source.thicknessMm>0)board.thicknessMm=source.thicknessMm;
+  const numberMap=(v:unknown)=>v&&typeof v==="object"?Object.fromEntries(Object.entries(v).filter(([k,n])=>validString(k)&&typeof n==="number"&&Number.isFinite(n))):undefined;
+  board.copperHeightsMm=numberMap(source.copperHeightsMm);
+  board.copperThicknessMm=numberMap(source.copperThicknessMm);
   if(Array.isArray(source.outlineSegments))board.outlineSegments=sanitizeSegments(source.outlineSegments).map(s=>({...s,layer:"Edge.Cuts"}));
   if(Array.isArray(source.availableLayers))board.availableLayers=[...new Set(source.availableLayers.filter(validString))];
   if(Array.isArray(source.copperStack))board.copperStack=[...new Set(source.copperStack.filter(validString))];
@@ -930,6 +934,8 @@ function parseJson(name: string, text: string): Board {
     part: Number.isFinite(pin?.part) ? Number(pin?.part) : -1,
     side: asSide(pin?.side),
     name: String(pin?.name ?? ""),
+    layers:Array.isArray(pin?.layers)?pin.layers.filter(validString):undefined,
+    size:validPoint(pin?.size)&&pin.size.x>0&&pin.size.y>0?pin.size:undefined,
   }));
   board.nails = (source.nails ?? []).map((nail, index) => ({
     x: Number(nail?.x) || 0,
@@ -937,6 +943,8 @@ function parseJson(name: string, text: string): Board {
     net: String(nail?.net ?? ""),
     side: asSide(nail?.side),
     probe: Number.isFinite(nail?.probe) ? Number(nail?.probe) : index + 1,
+    layers:Array.isArray(nail?.layers)?nail.layers.filter(validString):undefined,
+    diameter:typeof nail?.diameter==="number"&&Number.isFinite(nail.diameter)&&nail.diameter>0?nail.diameter:undefined,
   }));
   assertUseful(board);
   return board;

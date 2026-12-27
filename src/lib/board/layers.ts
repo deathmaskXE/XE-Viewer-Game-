@@ -8,7 +8,8 @@ export type BoardLayerState = Record<string, boolean>;
 export const DEFAULT_BOARD_LAYERS: BoardLayerState = { components: true, pads: true, vias: true, outline: true, zones: true };
 export const BOARD_LAYER_NAMES: Record<string,string> = {components:"Componentes",topCopper:"TOP · frontal",bottomCopper:"BOTTOM · trasera",pads:"Pads y pines",vias:"Vías y testpoints",outline:"Contorno",zones:"Planos / zonas",topSilk:"TOP SILK",bottomSilk:"BOTTOM SILK",unclassified:"Sin capa indicada"};
 export const TRACE_COLORS: Record<LayerRole,string> = {top:"#ff252b",bottom:"#00e7ff",inner:"#ffe135",unknown:"#a9b2bb",graphic:"#39433a"};
-// Selection is a separate visual stroke; never replace the source copper color.
+// Unselected copper retains the physical layer color. Selection is a diagnostic overlay, not a change to the source.
+export const TRACE_SELECTED_FILL = "#006bff";
 export const TRACE_SELECTION_OUTLINE = "#102a56";
 export const TRACE_OUTLINE_PX = .7;
 /** 3D border per side in meters, kept thin relative to the displayed copper width. */

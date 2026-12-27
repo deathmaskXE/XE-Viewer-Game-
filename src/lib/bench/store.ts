@@ -23,6 +23,8 @@ type BenchState = {
   tool: Tool;
   selectedPart: number | null;
   selectedNail: number | null;
+  selectedPin: number | null;
+  selectedTrace: number | null;
   selectedNet: string | null;
   query: string;
   notice: string | null;
@@ -42,6 +44,8 @@ type BenchState = {
   setTool: (tool: Tool) => void;
   selectPart: (index: number | null, zoom?: boolean) => void;
   selectNail: (index: number | null) => void;
+  selectPin: (index: number) => void;
+  selectTrace: (index: number) => void;
   selectNet: (name: string | null) => void;
   clearTransient: () => void;
   dismissNotice: () => void;
@@ -135,6 +139,8 @@ export const useBench = create<BenchState>((set, get) => ({
   tool: "navigate",
   selectedPart: null,
   selectedNail: null,
+  selectedPin: null,
+  selectedTrace: null,
   selectedNet: null,
   query: "",
   notice: null,
@@ -239,19 +245,30 @@ export const useBench = create<BenchState>((set, get) => ({
   selectPart: (index, zoom) =>
     set({
       selectedPart: index,
-      selectedNail: null,
+      selectedNail: null, selectedPin:null, selectedTrace:null,
       zoomRequest: zoom && index != null ? { token: get().zoomRequest.token + 1, target: index } : get().zoomRequest,
     }),
-  selectNail: (index) =>
-    set({
-      selectedNail: index,
-      selectedPart: index == null ? get().selectedPart : null,
-    }),
-  selectNet: (name) => set({ selectedNet: name }),
+  selectPin: (index) => {
+    const pin=get().projects.find(p=>p.id===get().activeId)?.board?.pins[index];
+    if(!pin)return;
+    set({selectedPin:index,selectedPart:pin.part>=0?pin.part:null,selectedNail:null,selectedTrace:null,selectedNet:pin.net||null});
+  },
+  selectTrace: (index) => {
+    const segment=get().projects.find(p=>p.id===get().activeId)?.board?.segments[index];
+    if(!segment)return;
+    set({selectedTrace:index,selectedPart:null,selectedNail:null,selectedPin:null,selectedNet:segment.net||null});
+  },
+  selectNail: (index) => {
+    const nail=index==null?null:get().projects.find(p=>p.id===get().activeId)?.board?.nails[index];
+    set({selectedNail:index,selectedPart:index==null?get().selectedPart:null,selectedPin:null,selectedTrace:null,...(nail?{selectedNet:nail.net||null}:{})});
+  },
+  selectNet: (name) => set({ selectedNet: name,selectedPin:null,selectedNail:null,selectedTrace:null }),
   clearTransient: () =>
     set({
       selectedPart: null,
       selectedNail: null,
+      selectedPin: null,
+      selectedTrace: null,
       selectedNet: null,
       measureA: null,
       measureB: null,
@@ -280,6 +297,8 @@ export const useBench = create<BenchState>((set, get) => ({
       urls: {},
       selectedPart: null,
       selectedNail: null,
+      selectedPin: null,
+      selectedTrace: null,
       selectedNet: null,
       measureA: null,
       measureB: null,

@@ -206,3 +206,45 @@ export function pickTraceSegment(board: Board, x:number, y:number, radius:number
 export function pickTrace(board: Board,x:number,y:number,radius:number,eligible:(segment:BoardSegment)=>boolean=()=>true):string|null {
   return pickTraceSegment(board,x,y,radius,s=>Boolean(s.net)&&eligible(s))?.net??null;
 }
+
+export type CopperHit={kind:"pin"|"nail"|"trace";index:number;net:string};
+type CopperPickOptions={
+  pin?: (p:Board["pins"][number],i:number)=>boolean;
+  nail?: (p:Board["nails"][number],i:number)=>boolean;
+  trace?: (p:BoardSegment,i:number)=>boolean;
+  tracePriority?: (p:BoardSegment)=>number;
+};
+/** Rank actual visible copper containment before using nearby screen tolerance.
+ * Unknown-sized pads use the same visual hit radius as their 2D markers. */
+export function pickBoardCopper(board:Board,x:number,y:number,zoom:number,options:CopperPickOptions={}):CopperHit|null{
+  const z=Math.max(zoom,1e-9),tolerance=6/z;
+  type Candidate=CopperHit&{edge:number;distance:number;priority:number};
+  const candidates:Candidate[]=[];
+  const add=(kind:CopperHit["kind"],index:number,net:string,edge:number,distance:number,priority:number)=>{
+    if(edge<=tolerance)candidates.push({kind,index,net,edge,distance,priority});
+  };
+  const marker=Math.max(1.4,Math.min(14,8*z))/2/z;
+  board.pins.forEach((p,i)=>{
+    if(options.pin&&!options.pin(p,i))return;
+    const dx=Math.abs(x-p.x),dy=Math.abs(y-p.y),rx=marker,ry=marker;
+    // Known-size copper may be larger than the generic marker. Preserve
+    // visible marker selection, and prioritize actual copper containment.
+    const sx=Math.max(rx,(p.size?.x??0)/2),sy=Math.max(ry,(p.size?.y??0)/2);
+    const edge=Math.hypot(Math.max(0,dx-sx),Math.max(0,dy-sy));
+    add("pin",i,p.net,edge,Math.hypot(dx,dy),0);
+  });
+  board.nails.forEach((p,i)=>{
+    if(options.nail&&!options.nail(p,i))return;
+    const distance=Math.hypot(x-p.x,y-p.y);
+    add("nail",i,p.net,Math.max(0,distance-Math.max(4/z,(p.diameter??0)/2)),distance,1);
+  });
+  board.segments.forEach((p,i)=>{
+    if(options.trace&&!options.trace(p,i))return;
+    const distance=distToSegment(x,y,p.x1,p.y1,p.x2,p.y2);
+    const width=Math.max(p.width??0,.55/z);
+    add("trace",i,p.net??"",Math.max(0,distance-width/2),distance,2+(options.tracePriority?.(p)??0));
+  });
+  const exact=candidates.filter(c=>c.edge===0).sort((a,b)=>a.priority-b.priority||a.distance-b.distance);
+  const hit=exact[0]??candidates.sort((a,b)=>a.edge-b.edge||a.priority-b.priority||a.distance-b.distance)[0];
+  return hit?{kind:hit.kind,index:hit.index,net:hit.net}:null;
+}

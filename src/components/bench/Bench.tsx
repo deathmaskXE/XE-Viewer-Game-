@@ -1,7 +1,11 @@
+import type {SurfaceSelection} from "@/lib/board/route3d";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { Pcb1914 } from "@/components/bench/Pcb3D";
 const Pcb3D = lazy(() => import("@/components/bench/Pcb3DGate"));
+const GeneratedPcb3D=lazy(()=>import("@/components/bench/GeneratedPcb3D"));
+import type {GeneratedSelection} from "@/lib/board/generated-pcb";
 import {
+  Box,
   Crosshair,
   Eye,
   EyeOff,
@@ -154,6 +158,8 @@ export function Bench() {
   const diagramOpen = useBench((state) => state.diagramOpen);
   const selectedPart = useBench((state) => state.selectedPart);
   const selectedNail = useBench((state) => state.selectedNail);
+  const selectedPin=useBench(state=>state.selectedPin);
+  const selectedTrace=useBench(state=>state.selectedTrace);
   const selectedNet = useBench((state) => state.selectedNet);
   const activeOverlayId = useBench((state) => state.activeOverlayId);
   const activeDiagramId = useBench((state) => state.activeDiagramId);
@@ -163,6 +169,7 @@ export function Bench() {
   const setTool = useBench((state) => state.setTool);
   const selectPart = useBench((state) => state.selectPart);
   const selectNail = useBench((state) => state.selectNail);
+  const selectPin = useBench(state=>state.selectPin);
   const selectNet = useBench((state) => state.selectNet);
   const clearTransient = useBench((state) => state.clearTransient);
   const dismissNotice = useBench((state) => state.dismissNotice);
@@ -193,9 +200,9 @@ export function Bench() {
   const viewRef = useRef<ViewportHandle>(null);
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
-  const [viewer, setViewer] = useState<"xe" | "nexus" | "3d">("xe");
+  const [viewer, setViewer] = useState<"xe" | "nexus" | "3d" | "generated">("xe");
   const [nexusOpened, setNexusOpened] = useState(false);
-  const openPcb1914 = async (entry: Pcb1914, reference: string, net: string) => {
+  const openPcb1914 = async (entry: Pcb1914, reference: string, net: string, selection?:SurfaceSelection|null) => {
     const name = entry.file + ".kicad_pcb";
     const base = import.meta.env.BASE_URL + "models/xbox1914/";
     const existing = useBench.getState().projects.find(p => p.sourceName === name && p.board?.format === "KiCad" && !!p.board.copperHeightsMm);
@@ -210,7 +217,10 @@ export function Bench() {
     if (current?.sourceName !== name) throw new Error("No pude abrir la placa 2D.");
     const idx = current.board?.parts.findIndex(p => p.name === reference) ?? -1;
     if (idx >= 0) { state.setSide(current.board?.parts[idx].side === "bottom" ? "bottom" : "top");state.selectPart(idx,true); }
-    if(net)state.selectNet(net);
+    if(selection?.kind==="pin")state.selectPin(selection.index);
+    else if(selection?.kind==="trace")state.selectTrace(selection.index);
+    else if(selection?.kind==="nail")state.selectNail(selection.index);
+    else if(net)state.selectNet(net);
     setViewer("xe");
   };
   const [readingFolder, setReadingFolder] = useState(false);
@@ -243,6 +253,7 @@ export function Bench() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if(viewer!=="xe")return;
       const target = event.target as HTMLElement | null;
       const typing = Boolean(
         target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT"),
@@ -294,6 +305,7 @@ export function Bench() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
+    viewer,
     activeOverlayId,
     clearTransient,
     nudgeOverlay,
@@ -307,6 +319,15 @@ export function Bench() {
   ]);
 
   const board = project?.board ?? null;
+  const generatedSelection:GeneratedSelection|null=selectedPin!=null?{kind:"pin",index:selectedPin}:selectedTrace!=null?{kind:"trace",index:selectedTrace}:selectedNail!=null?{kind:"nail",index:selectedNail}:selectedPart!=null?{kind:"part",index:selectedPart}:null;
+  const applyGeneratedSelection=(net:string,selection:GeneratedSelection|null)=>{
+    const state=useBench.getState();
+    if(selection?.kind==="pin")state.selectPin(selection.index);
+    else if(selection?.kind==="trace")state.selectTrace(selection.index);
+    else if(selection?.kind==="nail")state.selectNail(selection.index);
+    else {state.selectPart(selection?.kind==="part"?selection.index:null);state.selectNet(net||null);}
+  };
+  useEffect(()=>{if(viewer==="generated"&&!board)setViewer("xe");},[viewer,board]);
   const boardTools = Boolean(board || project?.overlays.length);
   const prep = useMemo(()=>board?prepare(board):null,[board]);
   const frontLayerRows=useMemo(()=>board?getLayerRows(board,layerAssignments,"top").filter(r=>r.key!=="outline"):[],[board,layerAssignments]);
@@ -427,12 +448,13 @@ export function Bench() {
       <div className="xe-brand-banner xe-brand-compact">
         <h1 className="xe-neon-title">XE VIEWER</h1>
         <div className="xe-brand-tabs" role="tablist" aria-label="Elegir visor">
-          <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "xe"} variant={viewer === "xe" ? "primary" : "ghost"} onClick={() => setViewer("xe")}>XE VIEWER</Button>
+          <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "xe"||viewer==="generated"} variant={viewer === "xe"||viewer==="generated" ? "primary" : "ghost"} onClick={() => setViewer("xe")}>XE VIEWER</Button>
           <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "nexus"} variant={viewer === "nexus" ? "primary" : "ghost"} onClick={() => { setNexusOpened(true); setViewer("nexus"); }}>NEXUS</Button>
           <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "3d"} variant={viewer === "3d" ? "primary" : "ghost"} onClick={() => setViewer("3d")}>XE PCB 3D</Button>
         </div>
       </div>
       {viewer === "3d" ? <Suspense fallback={<div className="p-4 text-muted">Preparando visor 3D…</div>}><Pcb3D onBoard={openPcb1914} /></Suspense> : null}
+      {viewer==="generated"&&board?<Suspense fallback={<div className="p-4 text-muted">Preparando generador PCB 3D…</div>}><GeneratedPcb3D key={project?.id} board={board} assignments={layerAssignments} unitsPerMm={project?.unitsPerMm??board.unitsPerMm} initialNet={selectedNet??""} initialSelection={generatedSelection} onSelectionChange={applyGeneratedSelection} onReturn={(net,selection)=>{applyGeneratedSelection(net,selection);if(diagramOpen)closeDocument();setViewer("xe");}}/></Suspense>:null}
       {nexusOpened ? <div className={viewer === "nexus" ? "flex min-h-0 flex-1 flex-col" : "hidden"}><NexusViewer /></div> : null}
       <div className={viewer === "xe" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       <header className="xe-header flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
@@ -502,6 +524,7 @@ export function Bench() {
           </div>
         </details>
         {showBoardTools ? <>
+        {board&&<Button variant="primary" disabled={importing} onClick={()=>{openFiles(false);openParts(false);setViewer("generated");}}><Box className="size-4"/>Generar PCB 3D</Button>}
         <Button variant="quiet" disabled={importing} onClick={() => {beforeImportIds.current=project?.diagrams.map(d=>d.id)??[];compareRef.current?.click();}}>Comparar diagrama</Button>
         {board && rearOpen ? <Button variant={syncLayers ? "primary" : "quiet"} aria-pressed={syncLayers} onClick={() => { if (!syncLayers && board) { const values={...frontLayers,...Object.fromEntries(getLayerRows(board,layerAssignments,"top").map(r=>[r.key,frontLayers[r.key]??defaultLayerVisible(r.role,"top",r.key)]))};setFrontLayers(values);setRearLayers(values); } setSyncLayers(!syncLayers); }}>{syncLayers ? "🔗 Capas sincronizadas" : "🔓 Capas independientes"}</Button> : null}
         <Button variant={rearOpen ? "primary" : "quiet"} aria-pressed={rearOpen} onClick={() => setSide(rearOpen ? "top" : "both")}>Dos caras</Button>
@@ -557,7 +580,7 @@ export function Bench() {
             <ZoomIn className="size-4" />
           </Button>
         </div>
-        {selectedNet&&<span role="status" className="max-w-56 truncate rounded border border-border px-2 py-1 text-xs text-cyan-200">Red {selectedNet}</span>}
+        {selectedNet&&<span role="status" className="max-w-56 truncate rounded border border-border px-2 py-1 text-xs text-blue-300">Red {selectedNet}</span>}
         </> : null}
       </header>
 
@@ -829,7 +852,7 @@ export function Bench() {
                     <button
                       key={`${pin.name}-${index}`}
                       className="flex h-9 w-full items-center justify-between gap-2 rounded-control px-1 text-left text-sm hover:bg-bg-subtle"
-                      onClick={() => selectNet(selectedNet === pin.net ? null : pin.net || null)}
+                      onClick={() => board&&selectPin(board.pins.indexOf(pin))}
                     >
                       <span className="font-mono text-xs text-muted">{pin.name || index + 1}</span>
                       <span className="truncate">{pin.net || "sin red"}</span>

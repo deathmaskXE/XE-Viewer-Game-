@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
-import { acceptsSide, pickAt, pickTraceSegment, prepare, type Bounds } from "@/lib/board/geometry";
+import { acceptsSide, pickAt, pickTraceSegment, pickBoardCopper, prepare, type Bounds } from "@/lib/board/geometry";
 import type { Board, BoardSegment, Side } from "@/lib/board/types";
 import { formatMm, formatSpan } from "@/lib/board/units";
 import type { OverlayRecord, Tool, ViewSide } from "@/lib/bench/model";
@@ -13,7 +13,7 @@ export type ViewportHandle = {
   panBy: (dx: number, dy: number) => void;
 };
 
-import { DEFAULT_BOARD_LAYERS, segmentLayerVisible, segmentRole, selectedRouteVisible, TRACE_COLORS, TRACE_SELECTION_OUTLINE, TRACE_OUTLINE_PX, traceLayerLabel, type BoardLayerState, type LayerAssignments, type LayerRole } from "@/lib/board/layers";
+import { DEFAULT_BOARD_LAYERS, segmentLayerVisible, segmentRole, selectedRouteVisible, TRACE_COLORS, TRACE_SELECTED_FILL, TRACE_SELECTION_OUTLINE, TRACE_OUTLINE_PX, traceLayerLabel, type BoardLayerState, type LayerAssignments, type LayerRole } from "@/lib/board/layers";
 const isGround = (net?: string) => /(?:^|[^a-z0-9])(?:[adp]?gnd|ground|vss)(?:$|[^a-z0-9])/i.test(net ?? "");
 type Props = {
   board: Board | null;
@@ -84,6 +84,8 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   const tool = useBench((state) => state.tool);
   const selectedPart = useBench((state) => state.selectedPart);
   const selectedNail = useBench((state) => state.selectedNail);
+  const selectedPin=useBench(state=>state.selectedPin);
+  const selectedTrace=useBench(state=>state.selectedTrace);
   const selectedNet = useBench((state) => state.selectedNet);
   const activeOverlayId = useBench((state) => state.activeOverlayId);
   const measureA = useBench((state) => state.measureA);
@@ -91,6 +93,8 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   const zoomRequest = useBench((state) => state.zoomRequest);
   const selectPart = useBench((state) => state.selectPart);
   const selectNail = useBench((state) => state.selectNail);
+  const selectPin=useBench(state=>state.selectPin);
+  const selectTrace=useBench(state=>state.selectTrace);
   const selectNet = useBench((state) => state.selectNet);
   const setMeasurePoint = useBench((state) => state.setMeasurePoint);
   const updateOverlay = useBench((state) => state.updateOverlay);
@@ -106,14 +110,14 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     mirror,
     tool,
     selectedPart,
-    selectedNail,
+    selectedNail, selectedPin, selectedTrace,
     selectedNet,
     activeOverlayId,
     measureA,
     measureB,
     unitsPerMm,
     selectPart,
-    selectNail,
+    selectNail, selectPin, selectTrace,
     selectNet,
     setMeasurePoint,
     updateOverlay,
@@ -128,14 +132,14 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     mirror,
     tool,
     selectedPart,
-    selectedNail,
+    selectedNail, selectedPin, selectedTrace,
     selectedNet,
     activeOverlayId,
     measureA,
     measureB,
     unitsPerMm,
     selectPart,
-    selectNail,
+    selectNail, selectPin, selectTrace,
     selectNet,
     setMeasurePoint,
     updateOverlay,
@@ -254,10 +258,9 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
 
     // Only explicit filled polygons from KiCad/JSON; no fabricated copper planes.
     for(const zone of live.copperZones??[]){
-      const selected=routeVisible(live,zone,current.side);
-      if(!selected&&(layerRef.current.zones===false||!segmentLayerVisible(live,zone,layerRef.current,current.side,assignmentRef.current)))continue;
+      if(layerRef.current.zones===false||!segmentLayerVisible(live,zone,layerRef.current,current.side,assignmentRef.current))continue;
       const role=segmentRole(live,zone,assignmentRef.current);
-      const hot=Boolean(current.selectedNet&&zone.net===current.selectedNet);
+      const hot=false;
       ctx.save();ctx.beginPath();zone.points.forEach((pt,i)=>{const p=project(pt.x,pt.y);if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);});
       ctx.closePath();ctx.fillStyle=TRACE_COLORS[role];ctx.globalAlpha=hot ? .32 : .13;ctx.fill("evenodd");
       if(hot){ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.globalAlpha=1;ctx.lineWidth=1.5+2*TRACE_OUTLINE_PX;ctx.stroke();}
@@ -322,10 +325,10 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       // Preserve actual layer, width and net. Current face is painted last.
       const batches = new Map<string, {path:Path2D;width:number;hot:boolean;role:LayerRole}>();
       for (const segment of live.segments) {
-        if (!segmentLayerVisible(live,segment,layerRef.current,current.side,assignmentRef.current)&&!routeVisible(live,segment,current.side)) continue;
+        if (!segmentLayerVisible(live,segment,layerRef.current,current.side,assignmentRef.current)) continue;
         const role=segmentRole(live,segment,assignmentRef.current);
         const a=project(segment.x1,segment.y1),b=project(segment.x2,segment.y2);
-        const hot=Boolean(role!=="graphic"&&hotNet&&segment.net===hotNet);
+        const hot=false;
         const width=Math.max(.55,segment.width?segment.width*cam.current.zoom:1);
         const key=`${role}:${hot}:${width}`;
         let batch=batches.get(key);
@@ -358,7 +361,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       if (!pin || !acceptsSide(pin.side, current.side)) continue;
       const p = project(pin.x, pin.y);
       if (p.x < -8 || p.y < -8 || p.x > w + 8 || p.y > h + 8) continue;
-      const hot = netOn && pin.net === current.selectedNet;
+      const hot = false;
       const s = Math.max(1.4, Math.min(14, 8 * cam.current.zoom));
       ctx.globalAlpha = 1;
       ctx.save();
@@ -401,7 +404,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     if (layerRef.current.vias) live.nails.forEach((nail, index) => {
       if (!acceptsSide(nail.side, current.side)) return;
       const p = project(nail.x, nail.y);
-      const hot = index === current.selectedNail || (netOn && nail.net === current.selectedNet);
+      const hot = false;
       const r = hot ? 6 : 4;
       ctx.beginPath();
       ctx.moveTo(p.x, p.y - r);
@@ -429,6 +432,51 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     }
 
     drawOverlays(true);
+
+    // Selection is drawn last so even an opaque overlay or layer filter
+    // cannot hide the selected copper. The original geometry is unchanged.
+    const routeNet=current.selectedNet;
+    const isPaired=linkedRef.current.linked;
+    const onFace=(role:LayerRole)=>!isPaired||role==="inner"||role==="unknown"||role===current.side;
+    const blue=TRACE_SELECTED_FILL;
+    ctx.save();
+    ctx.globalAlpha=1;ctx.setLineDash([]);ctx.lineCap="round";ctx.lineJoin="round";
+    for(const zone of live.copperZones??[]){
+      if(!routeVisible(live,zone,current.side))continue;
+      ctx.beginPath();zone.points.forEach((pt,i)=>{const p=project(pt.x,pt.y);if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);});ctx.closePath();
+      ctx.fillStyle=blue;ctx.globalAlpha=.19;ctx.fill("evenodd");ctx.globalAlpha=1;
+      ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=3.1;ctx.stroke();
+      ctx.strokeStyle=blue;ctx.lineWidth=1.7;ctx.stroke();
+    }
+    const bluePaths=new Map<number,Path2D>();
+    live.segments.forEach((segment,index)=>{
+      const role=segmentRole(live,segment,assignmentRef.current);
+      if(role==="graphic"||!onFace(role)||(!(routeNet&&segment.net===routeNet)&&index!==current.selectedTrace))return;
+      const width=Math.max(2.6,(segment.width??0)*cam.current.zoom);
+      let path=bluePaths.get(width);if(!path){path=new Path2D();bluePaths.set(width,path);}
+      const a=project(segment.x1,segment.y1),b=project(segment.x2,segment.y2);
+      path.moveTo(a.x,a.y);path.lineTo(b.x,b.y);
+    });
+    ctx.strokeStyle=TRACE_SELECTION_OUTLINE;
+    for(const [width,path] of bluePaths){ctx.lineWidth=width+2*TRACE_OUTLINE_PX;ctx.stroke(path);}
+    ctx.strokeStyle=blue;
+    for(const [width,path] of bluePaths){ctx.lineWidth=width;ctx.stroke(path);}
+    live.pins.forEach((pin,index)=>{
+      const hot=(routeNet&&pin.net===routeNet)||current.selectedPin===index;
+      if(!hot||(!acceptsSide(pin.side,current.side)&&(isPaired||!routeNet)))return;
+      const p=project(pin.x,pin.y);
+      const fallback=Math.max(4.5,Math.min(14,8*cam.current.zoom));
+      const width=Math.max(fallback,(pin.size?.x??0)*cam.current.zoom),height=Math.max(fallback,(pin.size?.y??0)*cam.current.zoom);
+      if(p.x+width<0||p.x-width>w||p.y+height<0||p.y-height>h)return;
+      ctx.fillStyle=blue;ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=1.4;
+      ctx.fillRect(p.x-width/2,p.y-height/2,width,height);ctx.strokeRect(p.x-width/2,p.y-height/2,width,height);
+    });
+    live.nails.forEach((nail,index)=>{
+      if(!((routeNet&&nail.net===routeNet)||current.selectedNail===index)||(!acceptsSide(nail.side,current.side)&&(isPaired||!routeNet)))return;
+      const p=project(nail.x,nail.y),r=Math.max(4.2,(nail.diameter??0)*cam.current.zoom/2);
+      ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);ctx.fillStyle=blue;ctx.fill();ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=1.4;ctx.stroke();
+    });
+    ctx.restore();
     if (markerRef.current) {
       const p = project(markerRef.current.x, markerRef.current.y);
       ctx.save();
@@ -664,7 +712,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
 
   useEffect(() => {
     requestDraw();
-  }, [board, overlays, side, mirror, tool, selectedPart, selectedNail, selectedNet, activeOverlayId, measureA, measureB, urls, linkedCamera]);
+  }, [board, overlays, side, mirror, tool, selectedPart, selectedNail, selectedPin, selectedTrace, selectedNet, activeOverlayId, measureA, measureB, urls, linkedCamera]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -875,31 +923,19 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
             return;
           }
           if (!current.board || !current.prep || current.tool === "overlay") return;
-          const hit = pickAt(current.board, current.prep, world.x, world.y, current.side, 10 / cam.current.zoom);
-          if (hit.pin != null) {
-            const pin = current.board.pins[hit.pin];
-            if (pin && pin.part >= 0) current.selectPart(pin.part);
-            else current.selectPart(null);
-            current.selectNet(pin?.net || null);
-          } else if (hit.nail != null) {
-            const nail = current.board.nails[hit.nail];
-            current.selectNail(hit.nail);
-            current.selectNet(nail?.net || null);
-          } else {
-            const liveBoard=current.board;
-            const trace=pickTraceSegment(liveBoard,world.x,world.y,14/cam.current.zoom,s=>!!s.net&&eligibleTrace(liveBoard,s,current.side))?.net;
-            if (trace) {
-              current.selectPart(null);
-              current.selectNail(null);
-              current.selectNet(trace);
-            } else if (hit.part != null) {
-              current.selectPart(hit.part);
-              current.selectNet(null);
-            } else {
-              current.selectPart(null);
-              current.selectNail(null);
-              current.selectNet(null);
-            }
+          const liveBoard=current.board;
+          const copper=pickBoardCopper(liveBoard,world.x,world.y,cam.current.zoom,{
+            pin:(p,i)=>acceptsSide(p.side,current.side)&&(layerRef.current.pads!==false||i===current.selectedPin||Boolean(current.selectedNet&&p.net===current.selectedNet)),
+            nail:(p,i)=>acceptsSide(p.side,current.side)&&(layerRef.current.vias!==false||i===current.selectedNail||Boolean(current.selectedNet&&p.net===current.selectedNet)),
+            trace:(s,i)=>eligibleTrace(liveBoard,s,current.side)||i===current.selectedTrace,
+            tracePriority:s=>{const r=segmentRole(liveBoard,s,assignmentRef.current);return r===current.side?0:r==="inner"?1:2;}
+          });
+          if(copper?.kind==="pin")current.selectPin(copper.index);
+          else if(copper?.kind==="nail")current.selectNail(copper.index);
+          else if(copper?.kind==="trace")current.selectTrace(copper.index);
+          else {
+            const hit=pickAt(liveBoard,current.prep,world.x,world.y,current.side,0);
+            current.selectPart(hit.part);current.selectNet(null);
           }
         }}
         onPointerCancel={(event) => {

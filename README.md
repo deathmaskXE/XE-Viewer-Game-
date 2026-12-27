@@ -56,11 +56,11 @@ Con una placa abierta, pulsa Comparar diagrama y elige PSD, PDF, imagen o .kicad
 - Cada ventana dispone de Abrir archivo, Abrir carpeta y Elegir archivo. Cada una mantiene sus propios controles de zoom, arrastre, página PDF y capas PSD.
 - Los documentos adicionales se guardan dentro del proyecto activo para poder seleccionarlos independientemente.
 - La vista dividida también puede mostrar el BoardView a la izquierda y un documento a la derecha.
-- No se ha ejecutado compilación de producción: faltan dependencias de npm en el entorno offline. Revisar con `npm ci && npm run typecheck && npm run build`.
+- Se incluye una compilación de producción; para modificarla, usa `npm ci && npm run typecheck && npm run build`.
 
 
 ## Capas de BoardView
-En cada cara se incluye el menú CAPAS para mostrar u ocultar componentes, cobre frontal, cobre trasero, pads, vías/testpoints y contorno. El botón de barra superior alterna capas sincronizadas e independientes. Las redes GND con nombre identificable se dibujan negras con brillo azul marino. Las capas disponibles dependen de los metadatos que el archivo origen proporciona; pistas sin información de cara se ocultan al desactivar una de las capas de cobre.
+En cada cara se incluye el menú CAPAS para mostrar u ocultar componentes, cobre frontal, cobre trasero, pads, vías/testpoints y contorno. El botón de barra superior alterna capas sincronizadas e independientes. Las redes GND con nombre identificable se dibujan negras con brillo azul marino cuando no están seleccionadas; la selección es azul. Las capas disponibles dependen de los metadatos que el archivo origen proporciona; pistas sin información de cara se ocultan al desactivar una de las capas de cobre.
 
 ---
 
@@ -94,14 +94,14 @@ Los componentes y terminales se obtienen de la fuente aportada, no son medicione
 ### Seguimiento de pistas 3D / Rayos X
 - Haz clic directamente en una pista, vía o pad de la cara visible. Si un componente tapa el pad, usa **Ocultar componentes**. También puedes buscar la referencia y pulsar la red del pin exacto, o elegir una red en **Seguimiento de red**.
 - **Rayos X** está activado al abrir la vista 3D y solo se alterna mediante su botón (seleccionar o limpiar redes no cambia el modo). Se conservan los colores: pistas frontales F.Cu rojas (#ff252b), traseras B.Cu cyan (#00e7ff), internas In1.Cu / In2.Cu amarillas (#ffe135). Cada capa puede ocultarse individualmente. Desactiva Rayos X para volver a la placa opaca.
-- Se utilizan los segmentos y anchos del PCB, las coordenadas de los pads, capas inicial/final de las vías y el grosor del stackup original. Los aros resaltan centros de pads, el blanco identifica vías y las zonas se representan mediante contornos de los polígonos de cobre rellenos almacenados. Los resaltados tienen grosor visual mínimo, y en modo opaco las pistas externas se elevan ligeramente para superar la máscara. No son una reconstrucción eléctrica inferida ni un cálculo del flujo de corriente.
+- Se utilizan los segmentos y anchos del PCB, las coordenadas de los pads, capas inicial/final de las vías y el grosor del stackup original. Los pads y las vías seleccionados se iluminan completamente en azul y las zonas se representan mediante contornos de los polígonos de cobre rellenos almacenados. Los resaltados tienen grosor visual mínimo, y en modo opaco las pistas externas se elevan ligeramente para superar la máscara. No son una reconstrucción eléctrica inferida ni un cálculo del flujo de corriente.
 - Las tres placas incluidas se alinean con sus propios GLB y PCB. Se comprobó la posición de 2,162 pads con el motor nativo pcbnew de KiCad (error menor que 0.005 mm). El seguimiento de red está bloqueado en modelos GLB externos sin vinculación verificada.
 - En el visor 2D las capas se colorean por los identificadores o el stackup expresos de la fuente. Si un XZZ no identifica físicamente una capa, aparece gris y puedes asignarla manualmente tras verificarla. No se inventa su posición por su número.
 
 Capturas de la aplicación en ejecución en `docs/` (incluyen seguimiento 3D real).
 
 ### Contorno de red
-Al seleccionar una pista, su red se resalta en ambas caras del visor 2D con un contorno azul marino fino (0.7 px por lado); se mantiene el color de cobre de cada capa. El visor 3D añade el mismo contorno a los tramos de la red con un grosor proporcional pequeño (máximo 0.035 mm por lado). No modifica el PCB ni la geometría eléctrica original.
+Al seleccionar una pista, pad o vía, toda su red registrada se rellena de azul brillante (#006bff) en ambas caras del visor 2D con un contorno azul marino fino (0.7 px por lado). El cobre no seleccionado conserva el color de cada capa. Un punto sin net solo resalta el elemento tocado. El visor 3D añade el mismo contorno a los tramos de la red con un grosor proporcional pequeño (máximo 0.035 mm por lado). No modifica el PCB ni la geometría eléctrica original.
 
 ### Cámara enlazada y recorrido completo
 En **Dos caras**, ambas vistas comparten la posición física y la escala de la PCB. Al mover o acercar desde cualquiera de las caras, la otra ajusta su cámara tomando en cuenta el espejo, la rotación y el tamaño de cada ventana para conservar el cursor correspondiente dentro del área visible. El zoom de rueda mantiene el punto bajo el puntero; el panel contrario se ajusta sin cambiar las coordenadas del cursor. La red seleccionada se dibuja completa en su cara física en modo Dos caras, y en todas las capas registradas en modo de una sola cara, incluso si las capas de otras redes están filtradas. No se completa cobre ausente en los archivos fuente.
@@ -111,3 +111,14 @@ Al pulsar XE PCB 3D se muestra el aviso de acceso exclusivo para compradores del
 
 ### Documentos nítidos y ventana completa
 Al abrir un PDF, imagen/overlay o boardview, el espacio de trabajo ocupa todo el ancho y alto disponible debajo de la barra de herramientas. Archivos e Inspector son paneles flotantes que puedes abrir y cerrar. Solo se divide el área al pulsar Dividida, Comparar diagrama o Dos caras. Abrir otro documento normalmente lo sustituye a tamaño completo. Cada PDF se carga una sola vez y su página se representa a 3840 píxeles de lado mayor; al acercar (hasta 1600%) o mover, se genera de nuevo la zona visible directamente del archivo PDF, con una región de alta resolución acotada para no saturar la memoria. Si un PDF contiene un escaneo de baja resolución, no es posible recuperar detalles que no están en el original. Se conserva la proporción de cada documento.
+
+
+### Generar PCB 3D desde un boardview
+1. Abre un archivo compatible en XE VIEWER. Con una PCB abierta, pulsa **Generar PCB 3D**.
+2. La vista construye el laminado, cobre registrado, pads, vías y cuerpos aproximados de componentes. Rota, acerca, cambia la cara o usa Rayos X (activado inicialmente, manual después). Haz clic sobre el cobre o selecciona su red en el inspector.
+3. Pulsa **Exportar GLB** para guardar el modelo en un archivo glTF binario con su geometría y metadatos de origen. El archivo se exporta con todas las capas confirmadas aunque alguna esté oculta en la vista; la selección azul no se hornea en el archivo. El modelo vuelve a abrirse como GLB, pero el seguimiento eléctrico interactivo requiere el boardview original.
+4. **Boardview 2D** devuelve la placa y conserva la selección. El botón de generación trabaja con archivos abiertos por el usuario; la contraseña se conserva para la pestaña de modelos 1914 incluidos.
+
+**Precisión:** no se inventan pistas ausentes ni conexiones entre pads. Las capas sin asignación física se omiten y se contabilizan; confirma su función desde el menú CAPAS de la PCB antes de volver a generar el 3D. Las alturas de capas, espesor, forma de pads y cuerpos de componentes son aproximados cuando la fuente no los define. En particular, el archivo XZZ de Switch 2 incluido tiene 3,528 tramos ubicables y 18,702 sin identificación física suficiente. El modelo 3D generado no equivale a una exportación de KiCad con bibliotecas de modelos de fabricante.
+
+**Validación:** comprobaciones automáticas del contorno, capas, selección, trazado, exportación y lectura binaria GLB, con un ejemplo sintético y archivos reales SOC 1914 y Switch 2. Las capturas de `docs/` corresponden a versiones previas del visor.
