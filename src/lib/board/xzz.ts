@@ -114,12 +114,12 @@ function arcSegments(
 // Preserve numeric routing IDs; physical bottom is not established.
 // Preserve other identifiers rather than presenting them as fabricated copper.
 const XZZ_LAYERS: Record<number, string> = {
-  1: "F.Cu", 16: "F.SilkS", 17: "B.SilkS", 28: "Edge.Cuts",
+  1: "F.Cu", 17: "B.SilkS", 28: "Edge.Cuts",
 };
 function sourceLayer(body: Uint8Array): string | undefined {
   if (body.length < 4) return undefined;
   const id = u32(body, 0);
-  return XZZ_LAYERS[id] ?? (id >= 2 && id <= 15 ? `XZZ.Cu.${id}` : `XZZ.${id}`);
+  return XZZ_LAYERS[id] ?? (id >= 2 && id <= 16 ? `XZZ.Cu.${id}` : `XZZ.${id}`);
 }
 function tagLayer(segment: BoardSegment, body: Uint8Array): BoardSegment {
   segment.layer = sourceLayer(body);

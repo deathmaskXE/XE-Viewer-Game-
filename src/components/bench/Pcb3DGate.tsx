@@ -5,11 +5,11 @@ import Pcb3D,{type Pcb1914} from "./Pcb3D";
 import { Button } from "@/components/ui/button";
 import { plainAsset } from "@/lib/board/protected3d";
 
-export default function Pcb3DGate({onBoard}:{onBoard:(entry:Pcb1914,reference:string,net:string,selection?:SurfaceSelection|null)=>Promise<void>}){
+export default function Pcb3DGate({onBoard,onGeneratedGlb}:{onGeneratedGlb?:(file:File)=>Promise<boolean>;onBoard:(entry:Pcb1914,reference:string,net:string,selection?:SurfaceSelection|null)=>Promise<void>}){
   const [unlocked,setUnlocked]=useState(false);
   const [password,setPassword]=useState("");
   const [error,setError]=useState("");
-  if(unlocked)return <Pcb3D onBoard={onBoard} resolveAsset={plainAsset} onLock={()=>{setUnlocked(false);setPassword("");setError("");}}/>;
+  if(unlocked)return <Pcb3D onBoard={onBoard} onGeneratedGlb={onGeneratedGlb} resolveAsset={plainAsset} onLock={()=>{setUnlocked(false);setPassword("");setError("");}}/>;
   return <section className="flex min-h-0 flex-1 items-center justify-center bg-bg p-6" aria-label="Acceso XE PCB 3D">
     <div className="w-full max-w-md rounded-xl border border-border bg-bg-elevated p-6 shadow-xl">
       <LockKeyhole className="mb-3 size-7 text-cyan-300"/>

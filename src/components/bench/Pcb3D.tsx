@@ -59,7 +59,7 @@ function batchStatic(root: THREE.Object3D, components: Set<THREE.Object3D>) {
     for(const m of group)m.removeFromParent();
   }
 }
-export default function Pcb3D({onBoard,resolveAsset,onLock}: {onBoard:(entry:Pcb1914,reference:string,net:string,selection?:SurfaceSelection|null)=>Promise<void>;resolveAsset:AssetResolver;onLock?:()=>void}) {
+export default function Pcb3D({onBoard,resolveAsset,onLock,onGeneratedGlb}: {onGeneratedGlb?:(file:File)=>Promise<boolean>;onBoard:(entry:Pcb1914,reference:string,net:string,selection?:SurfaceSelection|null)=>Promise<void>;resolveAsset:AssetResolver;onLock?:()=>void}) {
   const [entry,setEntry] = useState<Pcb1914>(PCB_1914[0]);
   const [local,setLocal] = useState<File|null>(null);
   const [board,setBoard] = useState<Board|null>(null);
@@ -216,7 +216,7 @@ export default function Pcb3D({onBoard,resolveAsset,onLock}: {onBoard:(entry:Pcb
     <header className="flex flex-wrap items-center gap-2 border-b border-border bg-bg-elevated px-3 py-2">
       <div className="mr-2"><h2 className="flex items-center gap-2 text-base font-semibold"><Box className="size-5 text-cyan-300"/> XE PCB VIEWER 3D PRO</h2><p className="text-xs text-muted">Xbox Series · 1914 / modelos GLB</p></div>
       {PCB_1914.map(b=><Button key={b.id} size="sm" variant={!local&&entry.id===b.id?"primary":"quiet"} onClick={()=>{setLocal(null);setEntry(b);}}>{b.label}</Button>)}
-      <input type="file" accept=".glb,model/gltf-binary" ref={picker} className="sr-only" aria-label="Abrir GLB" onChange={e=>{const f=e.target.files?.[0];if(f)setLocal(f);e.target.value="";}}/>
+      <input type="file" accept=".glb,model/gltf-binary" ref={picker} className="sr-only" aria-label="Abrir GLB" onChange={e=>{const f=e.target.files?.[0];if(f)void (async()=>{try{if(!onGeneratedGlb||!await onGeneratedGlb(f))setLocal(f);}catch(error){setError(error instanceof Error?error.message:"No se pudo abrir el GLB.");}})();e.target.value="";}}/>
       <Button variant="quiet" size="sm" onClick={()=>picker.current?.click()}><FolderOpen className="size-4"/> Abrir GLB</Button>
       {onLock&&<Button variant="quiet" size="sm" onClick={onLock}><LockKeyhole className="size-4"/> Bloquear 3D</Button>}
       {!local&&<Button variant="quiet" size="sm" disabled={busy} onClick={()=>void openBoard()}><Layers className="size-4"/> {busy?"Abriendo…":"Boardview 2D"}</Button>}

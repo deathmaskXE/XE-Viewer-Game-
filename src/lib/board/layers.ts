@@ -29,7 +29,9 @@ export function namedRole(layer?:string):LayerRole {
   return "unknown";
 }
 export function layerRole(board:Pick<Board,"format"|"copperStack">,layer?:string,assignments:LayerAssignments={}):LayerRole {
-  const named=namedRole(layer);
+  // Older XZZ projects mislabeled numeric ID 16 as F.SilkS. Preserve its
+  // source nets without asserting a physical copper role.
+  const named=board.format==="XZZ"&&layer==="F.SilkS"?"unknown":namedRole(layer);
   if(named!=="unknown")return named;
   if(!layer)return "unknown";
   // A stack explicitly stored in a supported source (not XZZ's observed IDs).
@@ -74,7 +76,7 @@ export function segmentLayerVisible(board:Pick<Board,"format"|"copperStack">,seg
 }
 export function traceLayerLabel(board:Pick<Board,"format"|"copperStack">,s:Pick<BoardSegment,"layer"|"side">,assignments:LayerAssignments={}):string {
   const role=segmentRole(board,s,assignments);
-  const raw=s.layer?(board.format==="XZZ"&&s.layer==="F.Cu"?"ID 1":s.layer.startsWith("XZZ.Cu.")?`ID ${s.layer.split(".").at(-1)}`:s.layer):"sin capa";
+  const raw=s.layer?(board.format==="XZZ"&&s.layer==="F.SilkS"?"ID 16":board.format==="XZZ"&&s.layer==="F.Cu"?"ID 1":s.layer.startsWith("XZZ.Cu.")?`ID ${s.layer.split(".").at(-1)}`:s.layer):"sin capa";
   return `${ROLE_LABEL[role]} · ${raw}`;
 }
 export type LayerRow={key:BoardLayer;source?:string;label:string;role:LayerRole;segments:number;zones:number;manual:boolean;assignable:boolean};
@@ -87,7 +89,7 @@ export function getLayerRows(board:Board,assignments:LayerAssignments={},view:Si
       const role=segmentRole(board,{layer,side},assignments);
       const source=layer;
       const baseRole=layerRole(board,source,{});
-      const label=board.format==="XZZ"&&layer==="F.Cu"?"ID 1 · TOP":layer?.startsWith("XZZ.Cu.")?`ID ${layer.split(".").at(-1)}`:layer??BOARD_LAYER_NAMES[key]??"Sin capa";
+      const label=board.format==="XZZ"&&layer==="F.SilkS"?"ID 16 · sin confirmar":board.format==="XZZ"&&layer==="F.Cu"?"ID 1 · TOP":layer?.startsWith("XZZ.Cu.")?`ID ${layer.split(".").at(-1)}`:layer??BOARD_LAYER_NAMES[key]??"Sin capa";
       row={key,source,label:source&&board.layerAliases?.[source]?`${label} · ${board.layerAliases[source]}`:label,role,segments:0,zones:0,manual:Boolean(source&&Object.hasOwn(assignments,source)&&baseRole==="unknown"),assignable:Boolean(source&&baseRole==="unknown")};
       rows.set(key,row);
     }

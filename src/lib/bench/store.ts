@@ -1,4 +1,4 @@
-import { layerRole, type CopperRole } from "@/lib/board/layers";
+import { layerRole, type CopperRole, type LayerAssignments } from "@/lib/board/layers";
 import { schematicSvg } from "@/lib/board/kicad-schematic";
 import { create } from "zustand";
 import { prepare } from "@/lib/board/geometry";
@@ -559,7 +559,7 @@ async function importFilesImpl(
   compare = false,
 ): Promise<void> {
     const errors: string[] = [];
-    const boards: { fileName: string; board: Board }[] = [];
+    const boards: { fileName: string; board: Board; assignments?:LayerAssignments; unitsPerMm?:number }[] = [];
     const extras: { file: File; role: "overlay" | "diagram" }[] = [];
     for (const file of files) {
       let buffer: ArrayBuffer;
@@ -567,6 +567,15 @@ async function importFilesImpl(
         buffer = await file.arrayBuffer();
       } catch {
         errors.push(`No pude leer ${file.name}.`);
+        continue;
+      }
+      if (/\.glb$/i.test(file.name)) {
+        try {
+          const {readGeneratedGlb}=await import("@/lib/board/generated-glb");
+          const source=await readGeneratedGlb(buffer);
+          if(!source)throw Error("GLB sin datos de red XE. Abre el boardview original y genera el modelo de nuevo.");
+          boards.push({fileName:file.name,board:source.board,assignments:source.assignments,unitsPerMm:source.unitsPerMm});
+        }catch(error){errors.push(`${file.name}: ${error instanceof Error?error.message:"no se pudo leer el GLB"}`);}
         continue;
       }
       if (/\.kicad_pro$/i.test(file.name)) {
@@ -661,7 +670,8 @@ async function importFilesImpl(
             sample: false,
             board: entry.board,
             sourceName: entry.fileName,
-            unitsPerMm: entry.board.unitsPerMm,
+            unitsPerMm: entry.unitsPerMm??entry.board.unitsPerMm,
+            layerAssignments: entry.assignments??{},
             overlays: attached.overlays,
             diagrams: attached.diagrams,
           };
@@ -681,7 +691,8 @@ async function importFilesImpl(
             sample: false,
             board: entry.board,
             sourceName: entry.fileName,
-            unitsPerMm: entry.board.unitsPerMm,
+            unitsPerMm: entry.unitsPerMm??entry.board.unitsPerMm,
+            layerAssignments: entry.assignments??{},
             overlays: [],
             diagrams: [],
           };

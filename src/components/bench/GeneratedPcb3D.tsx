@@ -5,7 +5,7 @@ import {ArrowDown,ArrowUp,Box,Download,Layers,RotateCcw,ZoomIn,ZoomOut,ArrowLeft
 import {Button} from "@/components/ui/button";
 import type {Board} from "@/lib/board/types";
 import {generatePcbPlan,type GeneratedPlan,type GeneratedSelection} from "@/lib/board/generated-pcb";
-import {TRACE_COLORS,TRACE_SELECTED_FILL,type LayerAssignments} from "@/lib/board/layers";
+import {TRACE_COLORS,TRACE_SELECTED_FILL,segmentRole,layerRole,type LayerAssignments} from "@/lib/board/layers";
 import {applyModelVisibility,createGeneratedHighlight,createGeneratedModel,disposeGenerated,exportGenerated,pickGenerated,type Model3D,type PickedPrimitive} from "./generated-pcb-mesh";
 
 type Props={board:Board;assignments:LayerAssignments;unitsPerMm:number;initialNet:string;initialSelection:GeneratedSelection|null;onSelectionChange:(net:string,selected:GeneratedSelection|null)=>void;onReturn:(net:string,selected:GeneratedSelection|null)=>void};
@@ -24,13 +24,13 @@ export default function GeneratedPcb3D(props:Props){
   return <GeneratedWorkspace key={plan.name+plan.format} {...props} plan={plan}/>;
 }
 
-function GeneratedWorkspace({board,plan,initialNet,initialSelection,onReturn,onSelectionChange}:Props&{plan:GeneratedPlan}){
+function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initialSelection,onReturn,onSelectionChange}:Props&{plan:GeneratedPlan}){
   const [net,setNet]=useState(initialNet),[selection,setSelection]=useState<GeneratedSelection|null>(initialSelection);
-  const [xray,setXray]=useState(true),[components,setComponents]=useState(true),[filters,setFilters]=useState(new Set(plan.layers.map(l=>l.id)));
+  const [xray,setXray]=useState(true),[completeRoute,setCompleteRoute]=useState(true),[components,setComponents]=useState(true),[filters,setFilters]=useState(new Set(plan.layers.map(l=>l.id)));
   const [inspector,setInspector]=useState(true),[netQuery,setNetQuery]=useState(""),[refQuery,setRefQuery]=useState("");
   const [ready,setReady]=useState(false),[error,setError]=useState(""),[exporting,setExporting]=useState(false),[exportNotice,setExportNotice]=useState("");
   const host=useRef<HTMLDivElement>(null),modelRef=useRef<Model3D|null>(null),actions=useRef<SceneActions|null>(null);
-  const latest=useRef({net,selection,xray,components,filters});latest.current={net,selection,xray,components,filters};
+  const latest=useRef({net,selection,xray,completeRoute,components,filters});latest.current={net,selection,xray,completeRoute,components,filters};
   const mounted=useRef(true);
   const networks=useMemo(()=>[...new Set([...board.pins.map(p=>p.net),...board.nails.map(p=>p.net),...board.segments.map(s=>s.net??""),...(board.copperZones??[]).map(z=>z.net??"")].filter(Boolean))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})),[board]);
   const pinsByPart=useMemo(()=>{const map=new Map<number,number[]>();board.pins.forEach((p,i)=>{const v=map.get(p.part)??[];v.push(i);map.set(p.part,v);});return map;},[board]);
@@ -74,7 +74,7 @@ function GeneratedWorkspace({board,plan,initialNet,initialSelection,onReturn,onS
       const s=latest.current;
       const visible=applyModelVisibility(model,plan,s.filters,s.xray,s.components);
       if(highlight){scene.remove(highlight);disposeGenerated(highlight);}
-      highlight=createGeneratedHighlight(plan,s.net,s.selection,visible,s.xray,s.components);scene.add(highlight);dirty=true;
+      highlight=createGeneratedHighlight(plan,s.net,s.selection,visible,s.xray,s.components,s.completeRoute);scene.add(highlight);dirty=true;
     };
     actions.current={view:fit,zoom:f=>{camera.position.sub(controls.target).multiplyScalar(f).add(controls.target);controls.update();dirty=true;},focus:sel=>{
       const item=plan.primitives.find(p=>p.kind===sel.kind&&p.index===sel.index);if(!item)return;
@@ -87,28 +87,36 @@ function GeneratedWorkspace({board,plan,initialNet,initialSelection,onReturn,onS
       if(e.button!==0||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;
       const rect=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);ray.setFromCamera(pointer,camera);
       ray.params.Line={threshold:Math.min(.15,radius*.003)};
-      chooseRef.current(pickGenerated(model,ray));
+      chooseRef.current(pickGenerated(model,ray,highlight));
     };
     renderer.domElement.addEventListener("pointerdown",down);renderer.domElement.addEventListener("pointerup",up);
     controls.addEventListener("change",()=>{dirty=true;});refresh();setReady(true);
     const draw=()=>{if(stopped)return;frame=requestAnimationFrame(draw);if(controls.update()||dirty){renderer.render(scene,camera);dirty=false;}};draw();
     return()=>{mounted.current=false;stopped=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();renderer.domElement.removeEventListener("pointerdown",down);renderer.domElement.removeEventListener("pointerup",up);if(highlight)disposeGenerated(highlight);disposeGenerated(model.root);renderer.dispose();renderer.domElement.remove();modelRef.current=null;actions.current=null;};
   },[plan]);
-  useEffect(()=>actions.current?.update(),[net,selection,xray,components,filters,ready]);
+  useEffect(()=>actions.current?.update(),[net,selection,xray,completeRoute,components,filters,ready]);
   const chooseNetwork=(name:string)=>{setNet(name);setSelection(null);};
   const exportFile=async()=>{
     const model=modelRef.current;if(!model||exporting)return;setExporting(true);setExportNotice("");
     try{
-      const bytes=await exportGenerated(model);
+      const bytes=await exportGenerated(model,{version:1,board,assignments,unitsPerMm});
       if(!mounted.current)return;
       const url=URL.createObjectURL(new Blob([bytes],{type:"model/gltf-binary"})),a=document.createElement("a");
       a.href=url;a.download=(board.name.replace(/[^\p{L}\p{N}_. -]/gu,"_")||"XE_PCB")+"_generado.glb";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);
-      setExportNotice("Modelo GLB generado.");
+      setExportNotice("GLB con redes guardado. Puedes reabrirlo en XE VIEWER.");
     }catch(e){if(mounted.current)setExportNotice(e instanceof Error?e.message:"No pude exportar el modelo.");}
     finally{if(mounted.current)setExporting(false);}
   };
-  const represented=useMemo(()=>net?new Set([...plan.primitives.filter(p=>p.net===net).map(p=>p.kind+":"+p.index),...plan.zones.filter(z=>z.net===net).map(z=>"zone:"+z.index)]).size:0,[net,plan]);
-  const total=useMemo(()=>net?board.pins.filter(p=>p.net===net).length+board.nails.filter(p=>p.net===net).length+board.segments.filter(s=>s.net===net).length+(board.copperZones??[]).filter(z=>z.net===net).length:0,[net,board]);
+  const routeStats=useMemo(()=>{
+    const ids=new Set(plan.layers.filter(l=>l.role==="unknown").map(l=>l.id));
+    const traces=net?plan.primitives.filter(p=>p.kind==="trace"&&p.net===net):[];
+    const pins=new Set(net?plan.primitives.filter(p=>p.kind==="pin"&&p.net===net).map(p=>p.index):[]);
+    const vias=new Set(net?plan.primitives.filter(p=>p.kind==="nail"&&p.net===net).map(p=>p.index):[]);
+    const zones=net?plan.zones.filter(z=>z.net===net):[];
+    return {traces:traces.length,reference:traces.filter(p=>p.layerIds.some(id=>ids.has(id))).length,pins:pins.size,vias:vias.size,zones:zones.length};
+  },[net,plan]);
+  const total=useMemo(()=>net?board.pins.filter(p=>p.net===net).length+board.nails.filter(p=>p.net===net).length+board.segments.filter(s=>s.net===net&&segmentRole(board,s,assignments)!=="graphic"&&Math.hypot(s.x2-s.x1,s.y2-s.y1)>0).length+(board.copperZones??[]).filter(z=>z.net===net&&layerRole(board,z.layer,assignments)!=="graphic").length:0,[net,board,assignments]);
+  const represented=routeStats.traces+routeStats.pins+routeStats.vias+routeStats.zones;
   const currentPart=selectedPart>=0?board.parts[selectedPart]:null;
   return <section aria-label="Generador PCB 3D" className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg">
     <header className="flex flex-wrap items-center gap-2 border-b border-border bg-bg-elevated px-3 py-2">
@@ -124,6 +132,7 @@ function GeneratedWorkspace({board,plan,initialNet,initialSelection,onReturn,onS
       <Button size="sm" variant="quiet" aria-label="Acercar PCB 3D" disabled={!ready} onClick={()=>actions.current?.zoom(.75)}><ZoomIn className="size-4"/></Button>
       <Button size="sm" variant="quiet" aria-label="Alejar PCB 3D" disabled={!ready} onClick={()=>actions.current?.zoom(1.33)}><ZoomOut className="size-4"/></Button>
       <Button size="sm" variant={xray?"primary":"quiet"} aria-pressed={xray} onClick={()=>setXray(v=>!v)}>Rayos X</Button>
+      <Button size="sm" variant={completeRoute?"primary":"quiet"} aria-pressed={completeRoute} onClick={()=>setCompleteRoute(v=>!v)} title="Mostrar la red seleccionada incluso en capas ocultas, sin cambiar Rayos X"><Layers className="size-4"/>Red completa</Button>
       <Button size="sm" variant="quiet" aria-pressed={components} onClick={()=>setComponents(v=>!v)}><Eye className="size-4"/>{components?"Ocultar componentes":"Mostrar componentes"}</Button>
       <Button size="sm" variant="quiet" aria-label="Pantalla completa PCB 3D" onClick={()=>{if(document.fullscreenElement)void document.exitFullscreen();else void host.current?.parentElement?.requestFullscreen();}}><Maximize2 className="size-4"/></Button>
       {net&&<span role="status" className="ml-2 max-w-[30ch] truncate rounded border border-blue-500/50 bg-blue-500/15 px-2 py-1 font-mono text-xs text-blue-300">Red {net}</span>}
@@ -142,11 +151,11 @@ function GeneratedWorkspace({board,plan,initialNet,initialSelection,onReturn,onS
           <option value="">Seleccionar red</option>{net&&!net.toLowerCase().includes(netQuery.toLowerCase())&&<option value={net}>{net}</option>}
           {networks.filter(n=>n.toLowerCase().includes(netQuery.toLowerCase())).map(n=><option key={n} value={n}>{n}</option>)}
         </select>
-        {net&&<div className="mt-2 rounded border border-blue-500/30 bg-blue-500/10 p-2"><p className="break-all font-mono text-xs text-blue-300">{net}</p><p className="text-xs text-muted">{represented} de {total} elementos de la red representados en 3D.</p><button className="mt-1 text-xs text-blue-300 underline" onClick={()=>chooseNetwork("")}>Limpiar selección</button></div>}
+        {net&&<div className="mt-2 rounded border border-blue-500/30 bg-blue-500/10 p-2"><p className="break-all font-mono text-xs text-blue-300">{net}</p><p className="text-xs text-muted">{routeStats.traces} tramos · {routeStats.pins} pads · {routeStats.vias} vías/puntos · {routeStats.zones} zonas</p><p className="text-xs text-muted">{represented} de {total} elementos registrados representados.</p>{routeStats.reference>0&&<p className="mt-1 text-xs text-amber-200">{routeStats.reference} tramos en planos de referencia (posición física sin confirmar).</p>}{completeRoute&&<p className="mt-1 text-xs text-blue-200">Recorrido en todas las capas, incluso las ocultas.</p>}<button className="mt-1 text-xs text-blue-300 underline" onClick={()=>chooseNetwork("")}>Limpiar selección</button></div>}
         {selection&&!net&&<p className="mt-2 text-xs text-blue-300">Elemento seleccionado {selection.index+1} · sin red identificada.</p>}
         <div className="mt-3 border-t border-border pt-3"><h3 className="flex items-center gap-1 font-semibold"><Layers className="size-4"/>Capas del archivo</h3>
           <div className="mt-2 grid grid-cols-2 gap-1">{plan.layers.map(l=><button key={l.id} aria-pressed={filters.has(l.id)} className={"flex min-w-0 items-center gap-1 rounded border px-2 py-1 text-left text-xs "+(filters.has(l.id)?"border-border bg-bg":"border-transparent opacity-50")} onClick={()=>setFilters(prev=>{const next=new Set(prev);if(next.has(l.id))next.delete(l.id);else next.add(l.id);return next;})}><span className="size-2.5 shrink-0 rounded-full" style={{background:TRACE_COLORS[l.role]}}/><span className="truncate" title={l.label}>{l.label}</span></button>)}</div>
-          <p className="mt-2 flex items-center gap-1 text-xs text-muted"><span className="size-2.5 rounded-full" style={{background:TRACE_SELECTED_FILL}}/>Azul: red seleccionada.</p>
+          <p className="mt-2 flex items-center gap-1 text-xs text-muted"><span className="size-2.5 rounded-full" style={{background:TRACE_SELECTED_FILL}}/>Azul: red seleccionada.</p>{plan.layers.some(l=>l.role==="unknown")&&<p className="mt-1 text-xs text-amber-200">Gris: capa de referencia sin profundidad física confirmada. Se muestra con Rayos X o al seguir la red completa.</p>}
         </div>
         <div className="mt-3 border-t border-border pt-3"><h3 className="font-semibold">Componentes</h3><input aria-label="Buscar componente generado" className="mt-2 w-full rounded border border-border bg-bg p-2 text-sm" placeholder="Referencia" value={refQuery} onChange={e=>setRefQuery(e.target.value)}/>
           <div className="mt-1 flex max-h-28 flex-wrap gap-1 overflow-auto">{board.parts.map((p,i)=>({p,i})).filter(({p})=>p.name.toLowerCase().includes(refQuery.toLowerCase())).slice(0,100).map(({p,i})=><button key={i} className={"rounded border px-2 py-1 text-xs "+(selectedPart===i?"border-blue-400 text-blue-300":"border-border")} onClick={()=>{const sel={kind:"part" as const,index:i};choose({selection:sel,net:""});actions.current?.focus(sel);}}>{p.name}</button>)}</div>
@@ -157,6 +166,6 @@ function GeneratedWorkspace({board,plan,initialNet,initialSelection,onReturn,onS
         </details>
       </aside>}
     </div>
-    <footer className="border-t border-border bg-bg-elevated px-3 py-2 text-xs text-muted">{plan.stats.parts} componentes aproximados · {plan.stats.traces} tramos · {plan.layers.length} superficies/capas representadas · {plan.thickness.toFixed(2)} mm de laminado{plan.stats.unplacedTraces? ` · ${plan.stats.unplacedTraces} tramos no ubicables en 3D`:""}</footer>
+    <footer className="border-t border-border bg-bg-elevated px-3 py-2 text-xs text-muted">{plan.stats.parts} componentes aproximados · {plan.stats.traces} tramos · {plan.layers.length} superficies/capas representadas · {plan.thickness.toFixed(2)} mm de laminado{plan.stats.unplacedTraces? ` · ${plan.stats.unplacedTraces} tramos en planos de referencia`:""}</footer>
   </section>;
 }

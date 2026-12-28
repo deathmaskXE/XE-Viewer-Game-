@@ -202,6 +202,19 @@ export function Bench() {
   const [dragging, setDragging] = useState(false);
   const [viewer, setViewer] = useState<"xe" | "nexus" | "3d" | "generated">("xe");
   const [nexusOpened, setNexusOpened] = useState(false);
+  const importViewerFiles=async(files:File[])=>{
+    const before=useBench.getState(),oldBoard=before.projects.find(p=>p.id===before.activeId)?.board;
+    await importFiles(files);
+    const after=useBench.getState(),current=after.projects.find(p=>p.id===after.activeId);
+    if(current?.board&&current.board!==oldBoard&&current.sourceName?.toLowerCase().endsWith(".glb")){
+      setViewer("generated");openFiles(false);openParts(false);
+    }
+  };
+  const openGeneratedGlb=async(file:File)=>{
+    const {readGeneratedGlb}=await import("@/lib/board/generated-glb");
+    if(!await readGeneratedGlb(await file.arrayBuffer()))return false;
+    await importViewerFiles([file]);return true;
+  };
   const openPcb1914 = async (entry: Pcb1914, reference: string, net: string, selection?:SurfaceSelection|null) => {
     const name = entry.file + ".kicad_pcb";
     const base = import.meta.env.BASE_URL + "models/xbox1914/";
@@ -394,7 +407,7 @@ export function Bench() {
         void readDroppedFiles(event.dataTransfer)
           .then(async ({ folderFiles, looseFiles }) => {
             if (folderFiles.length) await importFolder(folderFiles);
-            else if (looseFiles.length) await importFiles(looseFiles);
+            else if (looseFiles.length) await importViewerFiles(looseFiles);
             else useBench.setState({ notice: "No pude leer la carpeta arrastrada. Usa Abrir carpeta." });
           })
           .catch((error: unknown) => useBench.setState({ notice: error instanceof Error ? error.message : "No pude leer la carpeta." }))
@@ -410,7 +423,7 @@ export function Bench() {
         multiple
         className="sr-only"
         aria-label="Abrir archivos"
-        accept=".sqlite3,.kicad_sch,.kicad_pro,.kicad_mod,.kicad_pcb,.bin,.brd,.bvr,.bdv,.fz,.cad,.asc,.pcb,.gencad,.gcd,.csv,.txt,.json,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.pdf,.psd,.psb,image/*,application/pdf"
+        accept=".glb,.sqlite3,.kicad_sch,.kicad_pro,.kicad_mod,.kicad_pcb,.bin,.brd,.bvr,.bdv,.fz,.cad,.asc,.pcb,.gencad,.gcd,.csv,.txt,.json,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.pdf,.psd,.psb,image/*,application/pdf"
         onChange={(event) => {
           const list = event.target.files;
           if (list?.length) {
@@ -418,7 +431,7 @@ export function Bench() {
               setImportTarget("right");
               beforeImportIds.current = project.diagrams.map(d=>d.id);
               void finishPaneImport([...list],false,"right",true);
-            } else void importFiles([...list]);
+            } else void importViewerFiles([...list]);
           }
           event.target.value = "";
         }}
@@ -453,7 +466,7 @@ export function Bench() {
           <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "3d"} variant={viewer === "3d" ? "primary" : "ghost"} onClick={() => setViewer("3d")}>XE PCB 3D</Button>
         </div>
       </div>
-      {viewer === "3d" ? <Suspense fallback={<div className="p-4 text-muted">Preparando visor 3D…</div>}><Pcb3D onBoard={openPcb1914} /></Suspense> : null}
+      {viewer === "3d" ? <Suspense fallback={<div className="p-4 text-muted">Preparando visor 3D…</div>}><Pcb3D onBoard={openPcb1914} onGeneratedGlb={openGeneratedGlb} /></Suspense> : null}
       {viewer==="generated"&&board?<Suspense fallback={<div className="p-4 text-muted">Preparando generador PCB 3D…</div>}><GeneratedPcb3D key={project?.id} board={board} assignments={layerAssignments} unitsPerMm={project?.unitsPerMm??board.unitsPerMm} initialNet={selectedNet??""} initialSelection={generatedSelection} onSelectionChange={applyGeneratedSelection} onReturn={(net,selection)=>{applyGeneratedSelection(net,selection);if(diagramOpen)closeDocument();setViewer("xe");}}/></Suspense>:null}
       {nexusOpened ? <div className={viewer === "nexus" ? "flex min-h-0 flex-1 flex-col" : "hidden"}><NexusViewer /></div> : null}
       <div className={viewer === "xe" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>

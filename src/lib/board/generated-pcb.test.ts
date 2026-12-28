@@ -5,6 +5,8 @@ import * as THREE from "three";
 import {GLTFLoader} from "three/addons/loaders/GLTFLoader.js";
 import {generatePcbPlan,recoverOutlineLoops} from "./generated-pcb.ts";
 import {parseBoard} from "./parse.ts";
+import {readGeneratedGlb} from "./generated-glb.ts";
+import {segmentRole} from "./layers.ts";
 import {pickBoardCopper} from "./geometry.ts";
 import {netGeometry,pickSurfaceCopper} from "./route3d.ts";
 import {TRACE_COLORS,TRACE_SELECTED_FILL} from "./layers.ts";
@@ -32,10 +34,11 @@ test("generator uses source coordinates, widths, layer heights and explicit via 
   assert.deepEqual(p.layers.map(l=>l.y),[1.5,.7,-.02]);
   const via=p.primitives.find(x=>x.kind==="nail"&&x.layerIds.length===2)!;assert.equal(via.center[1],.74);
 });
-test("unknown numeric layer is omitted until confirmed and missing tracks are not interpolated",()=>{
+test("unknown numeric layer is retained as a reference until confirmed; missing tracks are not interpolated",()=>{
   const b=sample();b.format="XZZ";b.segments=[{...seg(5,12,15,12,"XZZ.Cu.99"),net:"SIG",width:.2}];b.copperStack=["F.Cu","XZZ.Cu.99","B.Cu"];
-  const p=generatePcbPlan(b);assert.equal(p.stats.unplacedTraces,1);assert.equal(p.stats.traces,0);
-  assert.equal(generatePcbPlan(b,{"XZZ.Cu.99":"bottom"}).stats.traces,1);
+  const p=generatePcbPlan(b);assert.equal(p.stats.unplacedTraces,1);assert.equal(p.stats.traces,1);
+  const q=p.primitives.find(t=>t.kind==="trace")!;assert.equal(q.color,TRACE_COLORS.unknown);assert.equal(p.layers.find(l=>l.id===q.layerIds[0])?.role,"unknown");
+  const assigned=generatePcbPlan(b,{"XZZ.Cu.99":"bottom"});assert.equal(assigned.stats.traces,1);assert.equal(assigned.stats.unplacedTraces,0);assert.equal(assigned.primitives.find(t=>t.kind==="trace")?.color,TRACE_COLORS.bottom);
   b.segments=[];b.nails[0].layers=undefined;assert.equal(generatePcbPlan(b).stats.traces,0);assert.equal(generatePcbPlan(b).stats.viaSpans,0);
 });
 test("click actual named or unnamed copper, never equate all unnamed items to a net",()=>{
@@ -57,7 +60,16 @@ test("3D ray hits actual layer geometry, selection creates solid blue full net, 
   assert.equal(traces.length,3);assert.ok(m.body.material.transparent);
   const solid=applyModelVisibility(m,p,ids,false,false);assert.equal(solid.has("In1.Cu"),false);assert.equal(m.body.material.transparent,false);
   assert.deepEqual(pickGenerated(m,ray),{selection:{kind:"trace",index:0},net:"SIG"});
-  disposeGenerated(highlight);disposeGenerated(m.root);
+  // Disable every normal layer and keep an opaque laminate; the full route
+  // must still show all three physical layers and the stored via.
+  const hidden=applyModelVisibility(m,p,new Set<string>(),false,false);
+  const full=createGeneratedHighlight(p,"SIG",null,hidden,false,false,true);
+  const all=full.children.filter(o=>o.name.startsWith("Pistas")&&(o as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.color.equals(blue));
+  assert.equal(all.length,3);assert.ok(all.every(o=>!(o as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.depthTest));
+  assert.equal(m.body.material.transparent,false);
+  assert.deepEqual(pickGenerated(m,ray,full),{selection:{kind:"trace",index:0},net:"SIG"});
+  const filtered=createGeneratedHighlight(p,"SIG",null,hidden,false,false,false);assert.equal(filtered.children.length,0);
+  disposeGenerated(filtered);disposeGenerated(full);disposeGenerated(highlight);disposeGenerated(m.root);
 });
 test("GLB binary export includes all stored layers and can be loaded by Three.js",async()=>{
   // Node substitute for the browser FileReader (the exporter receives actual Blobs).
@@ -68,7 +80,10 @@ test("GLB binary export includes all stored layers and can be loaded by Three.js
   Object.defineProperty(globalThis,"FileReader",{value:Reader,configurable:true});
   const p=generatePcbPlan(sample()),m=createGeneratedModel(p);
   applyModelVisibility(m,p,new Set(["F.Cu"]),false,false);
-  const bytes=await exportGenerated(m),view=new DataView(bytes);
+  const bSource=sample();
+  const bytes=await exportGenerated(m,{version:1,board:bSource,assignments:{},unitsPerMm:1}),view=new DataView(bytes);
+  const reopened=await readGeneratedGlb(bytes);assert.ok(reopened);assert.deepEqual(reopened.board.segments.map(s=>s.net),bSource.segments.map(s=>s.net));assert.equal(reopened.unitsPerMm,1);
+  const reopenedPlan=generatePcbPlan(reopened.board,reopened.assignments,reopened.unitsPerMm);assert.equal(reopenedPlan.primitives.filter(p=>p.kind==="trace"&&p.net==="SIG").length,3);
   assert.equal(view.getUint32(0,true),0x46546c67);assert.equal(view.getUint32(4,true),2);assert.equal(view.getUint32(8,true),bytes.byteLength);
   const gltf=JSON.parse(new TextDecoder().decode(bytes.slice(20,20+view.getUint32(12,true))));
   assert.ok(gltf.extensionsUsed.includes("EXT_mesh_gpu_instancing"));
@@ -79,7 +94,7 @@ test("GLB binary export includes all stored layers and can be loaded by Three.js
   assert.ok(Math.abs(b.getSize(new THREE.Vector3()).x-.06)<.001);
   disposeGenerated(loaded.scene);disposeGenerated(m.root);
 });
-test("real Xbox 1914 SOC and Switch 2 files: only confirmed source geometry",async()=>{
+test("real Xbox 1914 SOC and Switch 2: complete recorded network in both faces and reference layers",async()=>{
   const soc=await parseBoard("SOC_Board.kicad_pcb",await readFile(new URL("../../../public/models/xbox1914/SOC_Board.kicad_pcb",import.meta.url)));
   const a=generatePcbPlan(soc);
   assert.equal(a.stats.traces,1463);assert.equal(a.stats.unplacedTraces,0);assert.equal(a.exactStack,true);assert.equal(a.layers.length,4);
@@ -87,6 +102,17 @@ test("real Xbox 1914 SOC and Switch 2 files: only confirmed source geometry",asy
   const loaded=await new GLTFLoader().parseAsync(bytes,"");assert.ok(loaded.scene.children.length);disposeGenerated(loaded.scene);disposeGenerated(real.root);
   const xzz=await parseBoard("Switch2-BEE-CPU-01 PCB layer.pcb",await readFile(new URL("../../../attachments/Switch2-BEE-CPU-01 PCB layer.pcb",import.meta.url)));
   const b=generatePcbPlan(xzz);
-  assert.ok(b.stats.traces>3000);assert.ok(b.stats.unplacedTraces>18000);assert.equal(b.outlineKind,"stitched");
-  const m=createGeneratedModel(b);assert.ok(m.root.children.length>3);disposeGenerated(m.root);
+  assert.equal(b.stats.traces,24220);assert.equal(b.stats.unplacedTraces,20692);assert.equal(b.outlineKind,"stitched");
+  const net9=b.primitives.filter(p=>p.kind==="trace"&&p.net==="Net9");
+  assert.equal(net9.length,643);assert.equal(net9.filter(p=>p.layerIds.some(id=>b.layers.find(l=>l.id===id)?.role==="unknown")).length,549);
+  assert.equal(b.primitives.filter(p=>p.kind==="trace"&&p.net==="Net8").length,573);
+  const sourceTraces=xzz.segments.filter(s=>s.net==="Net9"&&segmentRole(xzz,s)!=="graphic"&&Math.hypot(s.x2-s.x1,s.y2-s.y1)>0);
+  assert.equal(net9.length,sourceTraces.length);
+  const m=createGeneratedModel(b);assert.ok(m.root.children.length>3);
+  const visible=applyModelVisibility(m,b,new Set<string>(),false,false);
+  const h=createGeneratedHighlight(b,"Net9",null,visible,false,false,true);
+  const blue=new THREE.Color(TRACE_SELECTED_FILL);
+  const full=h.children.filter(o=>o.name.startsWith("Pistas")&&(o as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.color.equals(blue));
+  assert.equal(full.reduce((n,o)=>n+(o as THREE.InstancedMesh).count,0),643);
+  disposeGenerated(h);disposeGenerated(m.root);
 });
