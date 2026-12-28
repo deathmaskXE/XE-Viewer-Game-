@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import * as THREE from "three";
 import {GLTFLoader} from "three/addons/loaders/GLTFLoader.js";
-import {generatePcbPlan,recoverOutlineLoops} from "./generated-pcb.ts";
+import {generatePcbPlan,recoverOutlineLoops,generatedFaceLayerIds} from "./generated-pcb.ts";
 import {parseBoard} from "./parse.ts";
 import {readGeneratedGlb} from "./generated-glb.ts";
-import {segmentRole} from "./layers.ts";
+import {segmentRole,drawingFace,segmentLayerVisible,displayLayerKey,getLayerRows} from "./layers.ts";
 import {pickBoardCopper} from "./geometry.ts";
 import {netGeometry,pickSurfaceCopper} from "./route3d.ts";
-import {TRACE_COLORS,TRACE_SELECTED_FILL} from "./layers.ts";
+import {TRACE_COLORS,MASK_TRACE_COLORS,TRACE_SELECTED_FILL} from "./layers.ts";
 import type {Board,BoardSegment} from "./types.ts";
 import {createGeneratedModel,applyModelVisibility,createGeneratedHighlight,pickGenerated,exportGenerated,disposeGenerated} from "../../components/bench/generated-pcb-mesh.ts";
 
@@ -30,15 +30,15 @@ test("generator uses source coordinates, widths, layer heights and explicit via 
   const p=generatePcbPlan(sample());
   assert.equal(p.stats.traces,5);assert.equal(p.stats.viaSpans,1);assert.equal(p.exactStack,true);
   const trace=p.primitives.find(x=>x.kind==="trace"&&x.index===0)!;
-  assert.deepEqual(trace.center,[0,1.5,8]);assert.deepEqual(trace.size,[50,.035,.7]);assert.equal(trace.color,TRACE_COLORS.top);
+  assert.deepEqual(trace.center,[0,1.5,8]);assert.deepEqual(trace.size,[50,.035,.7]);assert.equal(trace.color,MASK_TRACE_COLORS.top);
   assert.deepEqual(p.layers.map(l=>l.y),[1.5,.7,-.02]);
   const via=p.primitives.find(x=>x.kind==="nail"&&x.layerIds.length===2)!;assert.equal(via.center[1],.74);
 });
 test("unknown numeric layer is retained as a reference until confirmed; missing tracks are not interpolated",()=>{
   const b=sample();b.format="XZZ";b.segments=[{...seg(5,12,15,12,"XZZ.Cu.99"),net:"SIG",width:.2}];b.copperStack=["F.Cu","XZZ.Cu.99","B.Cu"];
   const p=generatePcbPlan(b);assert.equal(p.stats.unplacedTraces,1);assert.equal(p.stats.traces,1);
-  const q=p.primitives.find(t=>t.kind==="trace")!;assert.equal(q.color,TRACE_COLORS.unknown);assert.equal(p.layers.find(l=>l.id===q.layerIds[0])?.role,"unknown");
-  const assigned=generatePcbPlan(b,{"XZZ.Cu.99":"bottom"});assert.equal(assigned.stats.traces,1);assert.equal(assigned.stats.unplacedTraces,0);assert.equal(assigned.primitives.find(t=>t.kind==="trace")?.color,TRACE_COLORS.bottom);
+  const q=p.primitives.find(t=>t.kind==="trace")!;assert.equal(q.color,MASK_TRACE_COLORS.unknown);assert.equal(p.layers.find(l=>l.id===q.layerIds[0])?.role,"unknown");
+  const assigned=generatePcbPlan(b,{"XZZ.Cu.99":"bottom"});assert.equal(assigned.stats.traces,1);assert.equal(assigned.stats.unplacedTraces,0);assert.equal(assigned.primitives.find(t=>t.kind==="trace")?.color,MASK_TRACE_COLORS.bottom);
   b.segments=[];b.nails[0].layers=undefined;assert.equal(generatePcbPlan(b).stats.traces,0);assert.equal(generatePcbPlan(b).stats.viaSpans,0);
 });
 test("click actual named or unnamed copper, never equate all unnamed items to a net",()=>{
@@ -108,6 +108,13 @@ test("real Xbox 1914 SOC and Switch 2: complete recorded network in both faces a
   assert.equal(b.primitives.filter(p=>p.kind==="trace"&&p.net==="Net8").length,573);
   const sourceTraces=xzz.segments.filter(s=>s.net==="Net9"&&segmentRole(xzz,s)!=="graphic"&&Math.hypot(s.x2-s.x1,s.y2-s.y1)>0);
   assert.equal(net9.length,sourceTraces.length);
+  const top=generatedFaceLayerIds(b,"top"),bottom=generatedFaceLayerIds(b,"bottom");
+  const topTracks=b.primitives.filter(p=>p.kind==="trace"&&p.layerIds.some(id=>top.has(id)));
+  const bottomTracks=b.primitives.filter(p=>p.kind==="trace"&&p.layerIds.some(id=>bottom.has(id)));
+  assert.ok(topTracks.length>10000);assert.ok(bottomTracks.length>7000);
+  assert.ok(topTracks.every(p=>drawingFace(xzz,xzz.segments[p.index])==="top"));
+  assert.ok(bottomTracks.every(p=>drawingFace(xzz,xzz.segments[p.index])==="bottom"));
+  assert.equal(topTracks.length+bottomTracks.length,b.stats.traces);
   const m=createGeneratedModel(b);assert.ok(m.root.children.length>3);
   const visible=applyModelVisibility(m,b,new Set<string>(),false,false);
   const h=createGeneratedHighlight(b,"Net9",null,visible,false,false,true);
@@ -115,4 +122,42 @@ test("real Xbox 1914 SOC and Switch 2: complete recorded network in both faces a
   const full=h.children.filter(o=>o.name.startsWith("Pistas")&&(o as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.color.equals(blue));
   assert.equal(full.reduce((n,o)=>n+(o as THREE.InstancedMesh).count,0),643);
   disposeGenerated(h);disposeGenerated(m.root);
+});
+
+test("physical faces and reference drawings isolate correctly with green solder mask",()=>{
+  const b=sample();b.format="XZZ";
+  b.segments.push({...seg(4,4,8,4,"XZZ.Cu.99"),side:"top",net:"REF"},{...seg(4,8,8,8,"XZZ.Cu.99"),side:"bottom",net:"REF"});
+  const f=b.segments[5],r=b.segments[6];
+  assert.equal(segmentRole(b,f),"unknown");assert.equal(drawingFace(b,r),"bottom");
+  assert.notEqual(displayLayerKey(b,f),displayLayerKey(b,r));
+  assert.equal(segmentLayerVisible(b,f,{},"top"),true);assert.equal(segmentLayerVisible(b,r,{},"top"),false);
+  assert.equal(segmentLayerVisible(b,r,{},"bottom"),true);assert.equal(segmentLayerVisible(b,f,{},"bottom"),false);
+  const rows=getLayerRows(b);assert.equal(rows.filter(r=>r.source==="XZZ.Cu.99").length,2);
+  assert.equal(segmentLayerVisible(b,r,{[displayLayerKey(b,r)]:true},"top"),true);
+  const plan=generatePcbPlan(b),top=generatedFaceLayerIds(plan,"top"),bottom=generatedFaceLayerIds(plan,"bottom");
+  assert.ok([...top].every(id=>!bottom.has(id)));
+  const rearRef=plan.primitives.find(p=>p.kind==="trace"&&p.index===6)!;
+  assert.ok(bottom.has(rearRef.layerIds[0]));
+  const model=createGeneratedModel(plan);
+  const visible=applyModelVisibility(model,plan,bottom,false,true,"bottom");
+  assert.ok(visible.has(rearRef.layerIds[0]));assert.ok(!visible.has("F.Cu"));
+  const traces=model.groups.filter(g=>g.object.visible&&g.object.userData.kind==="trace");
+  assert.ok(traces.length>0);assert.ok(traces.every(g=>g.layerIds.every(id=>bottom.has(id))));
+  const rear=traces.find(g=>g.layerIds.includes("B.Cu"));assert.ok(rear);
+  assert.ok((rear.object as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.color.equals(new THREE.Color(MASK_TRACE_COLORS.bottom)));
+  applyModelVisibility(model,plan,bottom,false,true,"bottom","layers");
+  assert.ok((rear.object as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.color.equals(new THREE.Color(TRACE_COLORS.bottom)));
+  const h=createGeneratedHighlight(plan,"REF",null,visible,false,false,false,"bottom");
+  assert.equal(h.children.filter(o=>o.name.startsWith("Pistas")).reduce((n,o)=>n+(o as THREE.InstancedMesh).count,0),1);
+  disposeGenerated(h);disposeGenerated(model.root);
+});
+test("component bodies use classified materials, actual pad orientation and separate faces",()=>{
+  const b=sample();b.parts=[{name:"C18",kind:"smd",side:"bottom"},{name:"R11",kind:"smd",side:"top"},{name:"TP7",kind:"smd",side:"top"}];
+  b.pins=[{x:10,y:10,net:"A",part:0,side:"bottom",name:"1"},{x:10,y:11,net:"B",part:0,side:"bottom",name:"2"},{x:20,y:20,net:"A",part:1,side:"top",name:"1"},{x:21,y:20,net:"B",part:1,side:"top",name:"2"},{x:50,y:20,net:"A",part:2,side:"top",name:"1"}];
+  const p=generatePcbPlan(b);const cap=p.primitives.filter(p=>p.kind==="part"&&p.index===0),res=p.primitives.filter(p=>p.kind==="part"&&p.index===1);
+  assert.equal(cap.length,3);assert.equal(cap.filter(p=>p.finish==="metal").length,2);assert.equal(cap[0].componentClass,"capacitor");assert.equal(cap[0].angle,Math.PI/2);assert.equal(cap[0].partSide,"bottom");
+  assert.equal(res.length,3);assert.equal(res[0].componentClass,"resistor");assert.notEqual(res[0].color,cap[0].color);assert.ok(!p.primitives.some(p=>p.kind==="part"&&p.index===2));
+  const m=createGeneratedModel(p);const ids=generatedFaceLayerIds(p,"bottom");applyModelVisibility(m,p,ids,false,true,"bottom");
+  assert.ok(m.groups.filter(g=>g.part&&g.object.visible).every(g=>g.partSide==="bottom"));
+  disposeGenerated(m.root);
 });

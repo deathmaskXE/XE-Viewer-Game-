@@ -3,12 +3,12 @@ import * as THREE from "three";
 import {OrbitControls} from "three/addons/controls/OrbitControls.js";
 import {ArrowDown,ArrowUp,Box,Download,Layers,RotateCcw,ZoomIn,ZoomOut,ArrowLeft,Eye,Maximize2,PanelRight,Search,X} from "lucide-react";
 import {Button} from "@/components/ui/button";
-import type {Board} from "@/lib/board/types";
-import {generatePcbPlan,type GeneratedPlan,type GeneratedSelection} from "@/lib/board/generated-pcb";
-import {TRACE_COLORS,TRACE_SELECTED_FILL,segmentRole,layerRole,type LayerAssignments} from "@/lib/board/layers";
+import type {Board,Side} from "@/lib/board/types";
+import {generatePcbPlan,generatedFaceLayerIds,type GeneratedFace,type GeneratedPlan,type GeneratedSelection} from "@/lib/board/generated-pcb";
+import {copperColor,TRACE_SELECTED_FILL,segmentRole,layerRole,type CopperAppearance,type LayerAssignments} from "@/lib/board/layers";
 import {applyModelVisibility,createGeneratedHighlight,createGeneratedModel,disposeGenerated,exportGenerated,pickGenerated,type Model3D,type PickedPrimitive} from "./generated-pcb-mesh";
 
-type Props={board:Board;assignments:LayerAssignments;unitsPerMm:number;initialNet:string;initialSelection:GeneratedSelection|null;onSelectionChange:(net:string,selected:GeneratedSelection|null)=>void;onReturn:(net:string,selected:GeneratedSelection|null)=>void};
+export type Props={board:Board;assignments:LayerAssignments;unitsPerMm:number;initialNet:string;initialSelection:GeneratedSelection|null;onSelectionChange:(net:string,selected:GeneratedSelection|null)=>void;onReturn:(net:string,selected:GeneratedSelection|null)=>void};
 type SceneActions={view:(mode:"top"|"bottom"|"iso")=>void;zoom:(v:number)=>void;focus:(selection:GeneratedSelection)=>void;update:()=>void};
 export default function GeneratedPcb3D(props:Props){
   const [plan,setPlan]=useState<GeneratedPlan|null>(null),[error,setError]=useState("");
@@ -26,11 +26,18 @@ export default function GeneratedPcb3D(props:Props){
 
 function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initialSelection,onReturn,onSelectionChange}:Props&{plan:GeneratedPlan}){
   const [net,setNet]=useState(initialNet),[selection,setSelection]=useState<GeneratedSelection|null>(initialSelection);
-  const [xray,setXray]=useState(true),[completeRoute,setCompleteRoute]=useState(true),[components,setComponents]=useState(true),[filters,setFilters]=useState(new Set(plan.layers.map(l=>l.id)));
+  const [xray,setXray]=useState(true),[completeRoute,setCompleteRoute]=useState(true),[components,setComponents]=useState(true),[filters,setFilters]=useState(()=>generatedFaceLayerIds(plan,"top"));
+  const [face,setFace]=useState<Side>("top"),[appearance,setAppearance]=useState<CopperAppearance>("mask");
+  const selectFace=(mode:GeneratedFace,orient=false)=>{
+    setFilters(generatedFaceLayerIds(plan,mode));
+    setCompleteRoute(mode==="all");
+    setFace(mode==="top"||mode==="bottom"?mode:"both");
+    if(orient&&(mode==="top"||mode==="bottom"))actions.current?.view(mode);
+  };
   const [inspector,setInspector]=useState(true),[netQuery,setNetQuery]=useState(""),[refQuery,setRefQuery]=useState("");
   const [ready,setReady]=useState(false),[error,setError]=useState(""),[exporting,setExporting]=useState(false),[exportNotice,setExportNotice]=useState("");
   const host=useRef<HTMLDivElement>(null),modelRef=useRef<Model3D|null>(null),actions=useRef<SceneActions|null>(null);
-  const latest=useRef({net,selection,xray,completeRoute,components,filters});latest.current={net,selection,xray,completeRoute,components,filters};
+  const latest=useRef({net,selection,xray,completeRoute,components,filters,face,appearance});latest.current={net,selection,xray,completeRoute,components,filters,face,appearance};
   const mounted=useRef(true);
   const networks=useMemo(()=>[...new Set([...board.pins.map(p=>p.net),...board.nails.map(p=>p.net),...board.segments.map(s=>s.net??""),...(board.copperZones??[]).map(z=>z.net??"")].filter(Boolean))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})),[board]);
   const pinsByPart=useMemo(()=>{const map=new Map<number,number[]>();board.pins.forEach((p,i)=>{const v=map.get(p.part)??[];v.push(i);map.set(p.part,v);});return map;},[board]);
@@ -64,7 +71,7 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
     const fit=(view:"top"|"bottom"|"iso")=>{
       controls.target.copy(bounds.getCenter(new THREE.Vector3()));
       const aspect=Math.min(1,camera.aspect),distance=radius/Math.sin(camera.fov*Math.PI/360)/aspect*1.12;
-      const dir=view==="top"?new THREE.Vector3(0,1,.001):view==="bottom"?new THREE.Vector3(0,-1,-.001):new THREE.Vector3(.33,1,.8).normalize();
+      const dir=view==="top"?new THREE.Vector3(0,1,.001):view==="bottom"?new THREE.Vector3(0,-1,-.001):new THREE.Vector3(.33,latest.current.face==="bottom"?-1:1,.8).normalize();
       camera.position.copy(controls.target).addScaledVector(dir,distance);
       controls.minDistance=radius*.008;controls.maxDistance=radius*36;camera.near=Math.max(.001,radius*.0005);camera.far=radius*80;camera.updateProjectionMatrix();controls.update();dirty=true;
     };
@@ -72,9 +79,9 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
     const observer=new ResizeObserver(resize);observer.observe(el);resize();fit("iso");
     const refresh=()=>{
       const s=latest.current;
-      const visible=applyModelVisibility(model,plan,s.filters,s.xray,s.components);
+      const visible=applyModelVisibility(model,plan,s.filters,s.xray,s.components,s.face,s.appearance);
       if(highlight){scene.remove(highlight);disposeGenerated(highlight);}
-      highlight=createGeneratedHighlight(plan,s.net,s.selection,visible,s.xray,s.components,s.completeRoute);scene.add(highlight);dirty=true;
+      highlight=createGeneratedHighlight(plan,s.net,s.selection,visible,s.xray,s.components,s.completeRoute,s.face);scene.add(highlight);dirty=true;
     };
     actions.current={view:fit,zoom:f=>{camera.position.sub(controls.target).multiplyScalar(f).add(controls.target);controls.update();dirty=true;},focus:sel=>{
       const item=plan.primitives.find(p=>p.kind===sel.kind&&p.index===sel.index);if(!item)return;
@@ -94,7 +101,7 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
     const draw=()=>{if(stopped)return;frame=requestAnimationFrame(draw);if(controls.update()||dirty){renderer.render(scene,camera);dirty=false;}};draw();
     return()=>{mounted.current=false;stopped=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();renderer.domElement.removeEventListener("pointerdown",down);renderer.domElement.removeEventListener("pointerup",up);if(highlight)disposeGenerated(highlight);disposeGenerated(model.root);renderer.dispose();renderer.domElement.remove();modelRef.current=null;actions.current=null;};
   },[plan]);
-  useEffect(()=>actions.current?.update(),[net,selection,xray,completeRoute,components,filters,ready]);
+  useEffect(()=>actions.current?.update(),[net,selection,xray,completeRoute,components,filters,face,appearance,ready]);
   const chooseNetwork=(name:string)=>{setNet(name);setSelection(null);};
   const exportFile=async()=>{
     const model=modelRef.current;if(!model||exporting)return;setExporting(true);setExportNotice("");
@@ -126,11 +133,12 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
       <Button variant={inspector?"primary":"quiet"} aria-pressed={inspector} onClick={()=>setInspector(v=>!v)}><PanelRight className="size-4"/>Inspector 3D</Button>
     </header>
     <div className="flex flex-wrap items-center gap-1 border-b border-border bg-bg-elevated p-2">
-      <Button size="sm" variant="quiet" disabled={!ready} onClick={()=>actions.current?.view("top")}><ArrowUp className="size-4"/>Superior</Button>
-      <Button size="sm" variant="quiet" disabled={!ready} onClick={()=>actions.current?.view("bottom")}><ArrowDown className="size-4"/>Inferior</Button>
+      <Button size="sm" variant={face==="top"?"primary":"quiet"} aria-pressed={face==="top"} disabled={!ready} onClick={()=>selectFace("top",true)}><ArrowUp className="size-4"/>Superior</Button>
+      <Button size="sm" variant={face==="bottom"?"primary":"quiet"} aria-pressed={face==="bottom"} disabled={!ready} onClick={()=>selectFace("bottom",true)}><ArrowDown className="size-4"/>Inferior</Button>
       <Button size="sm" variant="quiet" disabled={!ready} onClick={()=>actions.current?.view("iso")}><RotateCcw className="size-4"/>Isométrica</Button>
       <Button size="sm" variant="quiet" aria-label="Acercar PCB 3D" disabled={!ready} onClick={()=>actions.current?.zoom(.75)}><ZoomIn className="size-4"/></Button>
       <Button size="sm" variant="quiet" aria-label="Alejar PCB 3D" disabled={!ready} onClick={()=>actions.current?.zoom(1.33)}><ZoomOut className="size-4"/></Button>
+      <Button size="sm" variant={appearance==="layers"?"primary":"quiet"} aria-pressed={appearance==="layers"} onClick={()=>setAppearance(v=>v==="mask"?"layers":"mask")}>{appearance==="mask"?"Máscara verde":"Colores por capa"}</Button>
       <Button size="sm" variant={xray?"primary":"quiet"} aria-pressed={xray} onClick={()=>setXray(v=>!v)}>Rayos X</Button>
       <Button size="sm" variant={completeRoute?"primary":"quiet"} aria-pressed={completeRoute} onClick={()=>setCompleteRoute(v=>!v)} title="Mostrar la red seleccionada incluso en capas ocultas, sin cambiar Rayos X"><Layers className="size-4"/>Red completa</Button>
       <Button size="sm" variant="quiet" aria-pressed={components} onClick={()=>setComponents(v=>!v)}><Eye className="size-4"/>{components?"Ocultar componentes":"Mostrar componentes"}</Button>
@@ -151,14 +159,15 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
           <option value="">Seleccionar red</option>{net&&!net.toLowerCase().includes(netQuery.toLowerCase())&&<option value={net}>{net}</option>}
           {networks.filter(n=>n.toLowerCase().includes(netQuery.toLowerCase())).map(n=><option key={n} value={n}>{n}</option>)}
         </select>
-        {net&&<div className="mt-2 rounded border border-blue-500/30 bg-blue-500/10 p-2"><p className="break-all font-mono text-xs text-blue-300">{net}</p><p className="text-xs text-muted">{routeStats.traces} tramos · {routeStats.pins} pads · {routeStats.vias} vías/puntos · {routeStats.zones} zonas</p><p className="text-xs text-muted">{represented} de {total} elementos registrados representados.</p>{routeStats.reference>0&&<p className="mt-1 text-xs text-amber-200">{routeStats.reference} tramos en planos de referencia (posición física sin confirmar).</p>}{completeRoute&&<p className="mt-1 text-xs text-blue-200">Recorrido en todas las capas, incluso las ocultas.</p>}<button className="mt-1 text-xs text-blue-300 underline" onClick={()=>chooseNetwork("")}>Limpiar selección</button></div>}
+        {net&&<div className="mt-2 rounded border border-blue-500/30 bg-blue-500/10 p-2"><p className="break-all font-mono text-xs text-blue-300">{net}</p><p className="text-xs text-muted">{routeStats.traces} tramos · {routeStats.pins} pads · {routeStats.vias} vías/puntos · {routeStats.zones} zonas</p><p className="text-xs text-muted">{represented} de {total} elementos registrados representados.</p>{routeStats.reference>0&&<p className="mt-1 text-xs text-amber-200">{routeStats.reference} tramos en planos de referencia (posición física sin confirmar).</p>}<p className="mt-1 text-xs text-blue-200">{completeRoute?"Selección azul global. Elige Superior o Inferior para aislar una cara.":"Selección limitada a las capas activas. Pulsa Red completa para mostrar toda la red."}</p><button className="mt-1 text-xs text-blue-300 underline" onClick={()=>chooseNetwork("")}>Limpiar selección</button></div>}
         {selection&&!net&&<p className="mt-2 text-xs text-blue-300">Elemento seleccionado {selection.index+1} · sin red identificada.</p>}
         <div className="mt-3 border-t border-border pt-3"><h3 className="flex items-center gap-1 font-semibold"><Layers className="size-4"/>Capas del archivo</h3>
-          <div className="mt-2 grid grid-cols-2 gap-1">{plan.layers.map(l=><button key={l.id} aria-pressed={filters.has(l.id)} className={"flex min-w-0 items-center gap-1 rounded border px-2 py-1 text-left text-xs "+(filters.has(l.id)?"border-border bg-bg":"border-transparent opacity-50")} onClick={()=>setFilters(prev=>{const next=new Set(prev);if(next.has(l.id))next.delete(l.id);else next.add(l.id);return next;})}><span className="size-2.5 shrink-0 rounded-full" style={{background:TRACE_COLORS[l.role]}}/><span className="truncate" title={l.label}>{l.label}</span></button>)}</div>
-          <p className="mt-2 flex items-center gap-1 text-xs text-muted"><span className="size-2.5 rounded-full" style={{background:TRACE_SELECTED_FILL}}/>Azul: red seleccionada.</p>{plan.layers.some(l=>l.role==="unknown")&&<p className="mt-1 text-xs text-amber-200">Gris: capa de referencia sin profundidad física confirmada. Se muestra con Rayos X o al seguir la red completa.</p>}
+          <div className="mt-2 flex flex-wrap gap-1">{(["top","bottom","exterior","inner","all"] as const).map(mode=><Button key={mode} size="sm" variant="quiet" onClick={()=>selectFace(mode,mode==="top"||mode==="bottom")}>{({top:"Frontal",bottom:"Trasera",exterior:"Ambas caras",inner:"Internas",all:"Todas"})[mode]}</Button>)}</div>
+          <div className="mt-2 grid grid-cols-2 gap-1">{plan.layers.map(l=><button key={l.id} aria-pressed={filters.has(l.id)} className={"flex min-w-0 items-center gap-1 rounded border px-2 py-1 text-left text-xs "+(filters.has(l.id)?"border-border bg-bg":"border-transparent opacity-50")} onClick={()=>setFilters(prev=>{const next=new Set(prev);if(next.has(l.id))next.delete(l.id);else next.add(l.id);return next;})}><span className="size-2.5 shrink-0 rounded-full" style={{background:copperColor(l.role,appearance)}}/><span className="truncate" title={l.label}>{l.label}</span></button>)}</div>
+          <p className="mt-2 flex items-center gap-1 text-xs text-muted"><span className="size-2.5 rounded-full" style={{background:TRACE_SELECTED_FILL}}/>Azul: red seleccionada.</p>{plan.layers.some(l=>l.role==="unknown")&&<p className="mt-1 text-xs text-amber-200">Ref.: ubicación por cara del dibujo, no profundidad física confirmada. Activa Rayos X para ver capas internas.</p>}
         </div>
         <div className="mt-3 border-t border-border pt-3"><h3 className="font-semibold">Componentes</h3><input aria-label="Buscar componente generado" className="mt-2 w-full rounded border border-border bg-bg p-2 text-sm" placeholder="Referencia" value={refQuery} onChange={e=>setRefQuery(e.target.value)}/>
-          <div className="mt-1 flex max-h-28 flex-wrap gap-1 overflow-auto">{board.parts.map((p,i)=>({p,i})).filter(({p})=>p.name.toLowerCase().includes(refQuery.toLowerCase())).slice(0,100).map(({p,i})=><button key={i} className={"rounded border px-2 py-1 text-xs "+(selectedPart===i?"border-blue-400 text-blue-300":"border-border")} onClick={()=>{const sel={kind:"part" as const,index:i};choose({selection:sel,net:""});actions.current?.focus(sel);}}>{p.name}</button>)}</div>
+          <div className="mt-1 flex max-h-28 flex-wrap gap-1 overflow-auto">{board.parts.map((p,i)=>({p,i})).filter(({p})=>p.name.toLowerCase().includes(refQuery.toLowerCase())).slice(0,100).map(({p,i})=><button key={i} className={"rounded border px-2 py-1 text-xs "+(selectedPart===i?"border-blue-400 text-blue-300":"border-border")} onClick={()=>{const sel={kind:"part" as const,index:i};choose({selection:sel,net:""});if(p.side!=="both"&&face!==p.side){selectFace(p.side,true);}actions.current?.focus(sel);}}>{p.name}</button>)}</div>
           {currentPart&&<div className="mt-2 rounded border border-border p-2"><p className="text-sm font-semibold">{currentPart.name}</p><p className="text-xs text-muted">{currentPart.device||"Huella"} · cuerpo aproximado</p><div className="mt-1 max-h-44 overflow-auto">{(pinsByPart.get(selectedPart)??[]).map(i=><button key={i} className="flex w-full gap-2 border-t border-border px-1 py-1 text-left text-xs hover:bg-bg-subtle" onClick={()=>choose({selection:{kind:"pin",index:i},net:board.pins[i].net})}><span className="shrink-0 font-mono">{board.pins[i].name||"—"}</span><span className="break-all">{board.pins[i].net||"sin red"}</span></button>)}</div></div>}
         </div>
         <details className="mt-3 border-t border-border pt-3 text-xs" open><summary className="cursor-pointer font-semibold text-amber-200">Precisión y cobertura</summary>

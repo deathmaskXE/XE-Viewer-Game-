@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { acceptsSide, pickAt, pickTraceSegment, pickBoardCopper, prepare, type Bounds } from "@/lib/board/geometry";
-import type { Board, BoardSegment, Side } from "@/lib/board/types";
+import type { Board, BoardPin, BoardSegment, Side } from "@/lib/board/types";
 import { formatMm, formatSpan } from "@/lib/board/units";
 import type { OverlayRecord, Tool, ViewSide } from "@/lib/bench/model";
 import { useBench } from "@/lib/bench/store";
@@ -13,12 +13,15 @@ export type ViewportHandle = {
   panBy: (dx: number, dy: number) => void;
 };
 
-import { DEFAULT_BOARD_LAYERS, segmentLayerVisible, segmentRole, selectedRouteVisible, TRACE_COLORS, TRACE_SELECTED_FILL, TRACE_SELECTION_OUTLINE, TRACE_OUTLINE_PX, traceLayerLabel, type BoardLayerState, type LayerAssignments, type LayerRole } from "@/lib/board/layers";
+import { DEFAULT_BOARD_LAYERS, segmentLayerVisible, segmentRole, drawingFace, selectionLayerVisible, selectedRouteVisible, copperColor, MASK_BODY_COLOR, TRACE_SELECTED_FILL, TRACE_SELECTION_OUTLINE, TRACE_OUTLINE_PX, traceLayerLabel, type BoardLayerState, type CopperAppearance, type LayerAssignments, type LayerRole } from "@/lib/board/layers";
+import {componentEnvelope} from "@/lib/board/component-style";
+import {recoverOutlineLoops} from "@/lib/board/generated-pcb";
 const isGround = (net?: string) => /(?:^|[^a-z0-9])(?:[adp]?gnd|ground|vss)(?:$|[^a-z0-9])/i.test(net ?? "");
 type Props = {
   board: Board | null;
   layers?: BoardLayerState;
   layerAssignments?: LayerAssignments;
+  appearance?:CopperAppearance;
   projectId: string | null;
   overlays: OverlayRecord[];
   urls: Record<string, string>;
@@ -35,8 +38,8 @@ type Props = {
 
 const PAL = {
   bg: "#ffffff",
-  fill: "#77876a",
-  outline: "#273322",
+  fill: MASK_BODY_COLOR,
+  outline: "#729180",
   partTop: "#839473",
   partBot: "#657756",
   pin: "#273747",
@@ -44,21 +47,21 @@ const PAL = {
   nail: "#008a9e",
   hot: "#ffffff",
   net: "#008b9f",
-  trace: "#ef2525",
   text: "#141b11",
   dim: "rgba(176,216,229,0.28)",
 };
 
 type Cam = { x: number; y: number; zoom: number };
 
-export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignments = {}, projectId, overlays, urls, unitsPerMm, ref, viewSide, viewMirror, strictFace = false, linked=false, pane="front", linkedCamera=null, onCameraSync }: Props) {
+export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignments = {}, appearance="mask", projectId, overlays, urls, unitsPerMm, ref, viewSide, viewMirror, strictFace = false, linked=false, pane="front", linkedCamera=null, onCameraSync }: Props) {
   const layerRef = useRef(layers);
   layerRef.current = layers;
   const assignmentRef = useRef(layerAssignments);
   assignmentRef.current = layerAssignments;
+  const appearanceRef=useRef(appearance);appearanceRef.current=appearance;
   const linkedRef=useRef({linked,pane,snapshot:linkedCamera,onCameraSync,projectId});
   linkedRef.current={linked,pane,snapshot:linkedCamera,onCameraSync,projectId};
-  const routeVisible=(b:Board,s:Pick<BoardSegment,"layer"|"side"|"net">,v:Side)=>selectedRouteVisible(b,s,latest.current.selectedNet,v,linkedRef.current.linked,assignmentRef.current);
+  const routeVisible=(b:Board,s:Pick<BoardSegment,"layer"|"side"|"net">,v:Side)=>selectedRouteVisible(b,s,latest.current.selectedNet,v,linkedRef.current.linked,assignmentRef.current,layerRef.current);
   const eligibleTrace=(b:Board,s:BoardSegment,v:Side)=>segmentRole(b,s,assignmentRef.current)!=="graphic"&&(segmentLayerVisible(b,s,layerRef.current,v,assignmentRef.current)||routeVisible(b,s,v));
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -102,9 +105,16 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   const scaleOverlay = useBench((state) => state.scaleOverlay);
 
   const prep = useMemo(() => (board ? prepare(board) : null), [board]);
+  const displayOutline=useMemo(()=>board?(board.outline.length>=3?board.outline:recoverOutlineLoops(board.outlineSegments??[],board.unitsPerMm).loops[0]??[]):[],[board]);
+  const partVisuals=useMemo(()=>{
+    if(!board)return [];
+    const pinsByPart:BoardPin[][]=board.parts.map(()=>[]);
+    for(const p of board.pins)if(p.part>=0&&p.part<pinsByPart.length)pinsByPart[p.part].push(p);
+    return board.parts.map((part,i)=>part.center||pinsByPart[i].length?componentEnvelope(part,pinsByPart[i],unitsPerMm):null);
+  },[board,unitsPerMm]);
   const latest = useRef({
     board,
-    prep,
+    prep,displayOutline,partVisuals,
     overlays,
     side,
     mirror,
@@ -126,7 +136,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   });
   latest.current = {
     board,
-    prep,
+    prep,displayOutline,partVisuals,
     overlays,
     side,
     mirror,
@@ -187,7 +197,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = PAL.bg;
+    ctx.fillStyle = current.board?"#14212a":PAL.bg;
     ctx.fillRect(0, 0, w, h);
     ctx.translate(w / 2, h / 2);
     ctx.rotate(rotation.current * Math.PI / 180);
@@ -242,9 +252,9 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     }
     const { board: live, prep: ready } = current;
 
-    if (layerRef.current.outline && live.outline.length > 1) {
+    if (layerRef.current.outline && current.displayOutline.length > 1) {
       ctx.beginPath();
-      live.outline.forEach((point, index) => {
+      current.displayOutline.forEach((point, index) => {
         const p = project(point.x, point.y);
         if (index === 0) ctx.moveTo(p.x, p.y);
         else ctx.lineTo(p.x, p.y);
@@ -262,54 +272,14 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       const role=segmentRole(live,zone,assignmentRef.current);
       const hot=false;
       ctx.save();ctx.beginPath();zone.points.forEach((pt,i)=>{const p=project(pt.x,pt.y);if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);});
-      ctx.closePath();ctx.fillStyle=TRACE_COLORS[role];ctx.globalAlpha=hot ? .32 : .13;ctx.fill("evenodd");
+      ctx.closePath();ctx.fillStyle=copperColor(role,appearanceRef.current);ctx.globalAlpha=hot ? .32 : .13;ctx.fill("evenodd");
       if(hot){ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.globalAlpha=1;ctx.lineWidth=1.5+2*TRACE_OUTLINE_PX;ctx.stroke();}
-      ctx.strokeStyle=TRACE_COLORS[role];ctx.globalAlpha=hot ? 1 : .4;ctx.lineWidth=hot?1.5:.7;ctx.stroke();ctx.restore();
+      ctx.strokeStyle=copperColor(role,appearanceRef.current);ctx.globalAlpha=hot ? 1 : .4;ctx.lineWidth=hot?1.5:.7;ctx.stroke();ctx.restore();
     }
 
-    const underlay = current.overlays.some((overlay) => overlay.visible && !overlay.above);
-    ctx.lineWidth = 1;
-    if (layerRef.current.components) live.parts.forEach((part, index) => {
-      if (!acceptsSide(part.side, current.side) || /^(?:v[ií]a|via)(?:\s*\d+)?$/i.test(part.name.trim())) return;
-      const box = ready.parts[index];
-      if (!box) return;
-      const a = project(box.minX, box.maxY);
-      const b = project(box.maxX, box.minY);
-      const left = Math.min(a.x, b.x);
-      const top = Math.min(a.y, b.y);
-      const bw = Math.abs(b.x - a.x);
-      const bh = Math.abs(b.y - a.y);
-      const selected = index === current.selectedPart;
-      ctx.lineWidth = selected ? 2.5 : 1;
-      const isIc = /^(?:U|IC)(?:\d|[_. -]\d|$)/i.test(part.name) || /(?:^|[^a-z0-9])(?:BGA|QFN|QFP|TQFP|LQFP|SOIC|SOP|SSOP|TSSOP|WSON|DFN)(?:[^a-z]|$)/i.test(part.device ?? "");
-      const componentColor = part.side === "bottom" ? PAL.partBot : PAL.partTop;
-      ctx.strokeStyle = selected ? "#e11919" : componentColor;
-      ctx.globalAlpha = 1;
-      if (/^J\d/i.test(part.name)) {
-        const silver = ctx.createLinearGradient(left, top, left, top + Math.max(1, bh));
-        silver.addColorStop(0, "#f5f7fa"); silver.addColorStop(0.35, "#c3cbd4");
-        silver.addColorStop(0.5, "#ffffff"); silver.addColorStop(0.65, "#a0aab6");
-        silver.addColorStop(1, "#dfe4ea"); ctx.fillStyle = silver;
-      } else ctx.fillStyle = componentColor;
-      ctx.fillRect(left, top, bw, bh);
-      ctx.setLineDash(part.side === "bottom" ? [3, 3] : []);
-      ctx.strokeRect(left, top, bw, bh);
-      ctx.setLineDash([]);
-      if (bw >= 8 && bh >= 7) {
-        ctx.globalAlpha = selected ? 1 : 0.8;
-        ctx.fillStyle = "#000000";
-        ctx.font = `500 ${Math.max(7, Math.min(14, bw / Math.max(2, part.name.length * 0.58)))}px "IBM Plex Sans", sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(part.name, left + bw / 2, top + bh / 2, Math.max(6, bw - 2));
-      }
-      ctx.globalAlpha = 1;
-    });
-
-    const netOn = Boolean(current.selectedNet);
-    if (layerRef.current.outline && live.outline.length > 1) {
+    if (layerRef.current.outline && current.displayOutline.length > 1) {
       ctx.beginPath();
-      live.outline.forEach((point, index) => {
+      current.displayOutline.forEach((point, index) => {
         const p = project(point.x, point.y);
         if (index === 0) ctx.moveTo(p.x, p.y);
         else ctx.lineTo(p.x, p.y);
@@ -320,7 +290,6 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       ctx.stroke();
     }
     ctx.lineWidth = 1;
-    const hotNet = current.selectedNet;
     if (live.segments.length) {
       // Preserve actual layer, width and net. Current face is painted last.
       const batches = new Map<string, {path:Path2D;width:number;hot:boolean;role:LayerRole}>();
@@ -346,12 +315,39 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
           ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.max(1.6,batch.width)+2*TRACE_OUTLINE_PX;ctx.stroke(batch.path);
         }
         for(const batch of visible){
-          ctx.strokeStyle=TRACE_COLORS[role];ctx.lineWidth=hot?Math.max(1.6,batch.width):batch.width;
+          ctx.strokeStyle=copperColor(role,appearanceRef.current);ctx.lineWidth=hot?Math.max(1.6,batch.width):batch.width;
           ctx.stroke(batch.path);
         }
       }
       ctx.lineWidth = 1;
     }
+
+    // Packages sit above the mask and trace geometry. Use their stored pad
+    // centres/footprint for orientation and approximate mechanical appearance.
+    if(layerRef.current.components)live.parts.forEach((part,index)=>{
+      if(!acceptsSide(part.side,current.side)||/^(?:v[ií]a|via)(?:\s*\d+)?$/i.test(part.name.trim()))return;
+      const visual=current.partVisuals[index];if(!visual||visual.style.kind==="point")return;
+      const p=project(visual.center.x,visual.center.y),q=project(visual.center.x+Math.cos(visual.angle),visual.center.y+Math.sin(visual.angle));
+      const theta=Math.atan2(q.y-p.y,q.x-p.x),zoom=cam.current.zoom*current.unitsPerMm;
+      const bw=Math.max(1.5,visual.w*zoom),bh=Math.max(1.4,visual.h*zoom);
+      if(p.x+bw+bh<0||p.y+bw+bh<0||p.x-bw-bh>w||p.y-bw-bh>h)return;
+      const selected=index===current.selectedPart;
+      ctx.save();ctx.translate(p.x,p.y);ctx.rotate(theta);
+      ctx.fillStyle="rgba(5,20,12,.42)";ctx.fillRect(-bw/2+.8,-bh/2+.9,bw,bh);
+      ctx.fillStyle=visual.style.color;ctx.strokeStyle=selected?"#006bff":"#17211c";ctx.lineWidth=selected?1.8:.6;
+      ctx.fillRect(-bw/2,-bh/2,bw,bh);ctx.strokeRect(-bw/2,-bh/2,bw,bh);
+      if(visual.style.endCaps){
+        const end=Math.min(bw*.23,Math.max(.7,bh*.42));
+        const silver=ctx.createLinearGradient(0,-bh/2,0,bh/2);silver.addColorStop(0,"#e3e8e7");silver.addColorStop(.5,"#aebbb9");silver.addColorStop(1,"#c9d0cf");
+        ctx.fillStyle=silver;ctx.fillRect(-bw/2,-bh/2,end,bh);ctx.fillRect(bw/2-end,-bh/2,end,bh);
+      }
+      ctx.restore();
+      if(bw>=18&&bh>=7){
+        ctx.font=`500 ${Math.max(7,Math.min(11,bw/Math.max(3,part.name.length*.59)))}px "IBM Plex Sans", sans-serif`;
+        ctx.fillStyle=visual.style.kind==="capacitor"||visual.style.metal?"#19211d":"#f1f0dd";ctx.textAlign="center";ctx.textBaseline="middle";
+        ctx.fillText(part.name,p.x,p.y,Math.max(5,bw*.94));
+      }
+    });
 
     // Do not draw synthetic straight-line connections between pads. They are
     // connectivity hints, not real copper geometry, and misrepresent routing.
@@ -362,15 +358,15 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       const p = project(pin.x, pin.y);
       if (p.x < -8 || p.y < -8 || p.x > w + 8 || p.y > h + 8) continue;
       const hot = false;
-      const s = Math.max(1.4, Math.min(14, 8 * cam.current.zoom));
+      const s = Math.max(1.4,.24*current.unitsPerMm*cam.current.zoom);
+      const pw=Math.max(1.4,pin.size?.x?pin.size.x*cam.current.zoom:s),ph=Math.max(1.4,pin.size?.y?pin.size.y*cam.current.zoom:s);
       ctx.globalAlpha = 1;
       ctx.save();
       ctx.shadowColor = "transparent"; ctx.shadowBlur = 0;
       ctx.strokeStyle = hot ? "#e11919" : "#1a2417";
       ctx.lineWidth = hot ? 1.8 : 0.85;
-      ctx.strokeRect(p.x - s / 2, p.y - s / 2, s, s);
-      ctx.shadowBlur = 0; ctx.fillStyle = "#000000";
-      ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s);
+      ctx.strokeRect(p.x-pw/2,p.y-ph/2,pw,ph);
+      ctx.shadowBlur=0;ctx.fillStyle="#c5aa70";ctx.fillRect(p.x-pw/2,p.y-ph/2,pw,ph);
       ctx.restore();
       // Larger identifying rings for the two joystick potentiometers.
       const owner = live.parts[pin.part]?.name?.toUpperCase();
@@ -381,7 +377,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       const normalizedNet = (pin.net || "").trim().toUpperCase();
       const padName = (pin.name || "").trim().toUpperCase();
       const isB2PotPad = (owner === "SW1" || owner === "SW2") && (padName === "B2A" || padName === "B2B");
-      if (owner && (targetNets[owner]?.includes(normalizedNet) || isB2PotPad)) {
+      if (appearanceRef.current==="layers"&&owner && (targetNets[owner]?.includes(normalizedNet) || isB2PotPad)) {
         ctx.save();
         ctx.beginPath();
         ctx.arc(p.x, p.y, Math.max(9, Math.min(22, s * 1.15)), 0, Math.PI * 2);
@@ -393,7 +389,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       }
       if (live.format.startsWith("KiCad") && pin.name && cam.current.zoom * live.unitsPerMm > 5) {
         ctx.font = `500 11px "IBM Plex Mono", monospace`;
-        ctx.fillStyle = "#000000";
+        ctx.fillStyle = "#e7e9d8";
         ctx.textAlign = "left"; ctx.textBaseline = "bottom";
         if (!/^(?:v[ií]a|via)$/i.test(pin.name.trim())) ctx.fillText(pin.name, p.x + s / 2 + 3, p.y - s / 2 - 2);
 
@@ -401,23 +397,12 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     }
     ctx.globalAlpha = 1;
 
-    if (layerRef.current.vias) live.nails.forEach((nail, index) => {
-      if (!acceptsSide(nail.side, current.side)) return;
-      const p = project(nail.x, nail.y);
-      const hot = false;
-      const r = hot ? 6 : 4;
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y - r);
-      ctx.lineTo(p.x + r, p.y);
-      ctx.lineTo(p.x, p.y + r);
-      ctx.lineTo(p.x - r, p.y);
-      ctx.closePath();
-      ctx.save();
-      ctx.shadowColor = isGround(nail.net) ? "#071e4a" : "#ffffff"; ctx.shadowBlur = isGround(nail.net) ? 12 : 6;
-      ctx.strokeStyle = hot ? "#e11919" : "#1a2417";
-      ctx.lineWidth = hot ? 3 : 1.5; ctx.stroke();
-      ctx.shadowBlur = 0; ctx.fillStyle = "#000000"; ctx.fill();
-      ctx.restore();
+    if(layerRef.current.vias)live.nails.forEach(nail=>{
+      if(!acceptsSide(nail.side,current.side))return;
+      const p=project(nail.x,nail.y),r=Math.max(1.5,(nail.diameter??.24*current.unitsPerMm)*cam.current.zoom/2);
+      ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);ctx.fillStyle="#bdab77";ctx.fill();
+      ctx.strokeStyle="#586349";ctx.lineWidth=.8;ctx.stroke();
+      if(nail.layers?.length===2){ctx.beginPath();ctx.arc(p.x,p.y,r*.43,0,Math.PI*2);ctx.fillStyle="#132d21";ctx.fill();}
     });
 
     if (layerRef.current.outline && live.outlineSegments?.length) {
@@ -427,7 +412,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
         ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
       }
       ctx.strokeStyle = PAL.outline;
-      ctx.lineWidth = 5;
+      ctx.lineWidth = 1.1;
       ctx.stroke();
     }
 
@@ -436,8 +421,6 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     // Selection is drawn last so even an opaque overlay or layer filter
     // cannot hide the selected copper. The original geometry is unchanged.
     const routeNet=current.selectedNet;
-    const isPaired=linkedRef.current.linked;
-    const onFace=(role:LayerRole)=>!isPaired||role==="inner"||role==="unknown"||role===current.side;
     const blue=TRACE_SELECTED_FILL;
     ctx.save();
     ctx.globalAlpha=1;ctx.setLineDash([]);ctx.lineCap="round";ctx.lineJoin="round";
@@ -451,7 +434,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     const bluePaths=new Map<number,Path2D>();
     live.segments.forEach((segment,index)=>{
       const role=segmentRole(live,segment,assignmentRef.current);
-      if(role==="graphic"||!onFace(role)||(!(routeNet&&segment.net===routeNet)&&index!==current.selectedTrace))return;
+      if(role==="graphic"||!selectionLayerVisible(live,segment,layerRef.current,current.side,assignmentRef.current)||(!(routeNet&&segment.net===routeNet)&&index!==current.selectedTrace))return;
       const width=Math.max(2.6,(segment.width??0)*cam.current.zoom);
       let path=bluePaths.get(width);if(!path){path=new Path2D();bluePaths.set(width,path);}
       const a=project(segment.x1,segment.y1),b=project(segment.x2,segment.y2);
@@ -463,16 +446,16 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     for(const [width,path] of bluePaths){ctx.lineWidth=width;ctx.stroke(path);}
     live.pins.forEach((pin,index)=>{
       const hot=(routeNet&&pin.net===routeNet)||current.selectedPin===index;
-      if(!hot||(!acceptsSide(pin.side,current.side)&&(isPaired||!routeNet)))return;
+      if(!hot||!acceptsSide(pin.side,current.side))return;
       const p=project(pin.x,pin.y);
-      const fallback=Math.max(4.5,Math.min(14,8*cam.current.zoom));
-      const width=Math.max(fallback,(pin.size?.x??0)*cam.current.zoom),height=Math.max(fallback,(pin.size?.y??0)*cam.current.zoom);
+      const fallback=Math.max(4.5,.24*current.unitsPerMm*cam.current.zoom);
+      const width=Math.max(4.5,pin.size?.x?pin.size.x*cam.current.zoom:fallback),height=Math.max(4.5,pin.size?.y?pin.size.y*cam.current.zoom:fallback);
       if(p.x+width<0||p.x-width>w||p.y+height<0||p.y-height>h)return;
       ctx.fillStyle=blue;ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=1.4;
       ctx.fillRect(p.x-width/2,p.y-height/2,width,height);ctx.strokeRect(p.x-width/2,p.y-height/2,width,height);
     });
     live.nails.forEach((nail,index)=>{
-      if(!((routeNet&&nail.net===routeNet)||current.selectedNail===index)||(!acceptsSide(nail.side,current.side)&&(isPaired||!routeNet)))return;
+      if(!((routeNet&&nail.net===routeNet)||current.selectedNail===index)||!acceptsSide(nail.side,current.side))return;
       const p=project(nail.x,nail.y),r=Math.max(4.2,(nail.diameter??0)*cam.current.zoom/2);
       ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);ctx.fillStyle=blue;ctx.fill();ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=1.4;ctx.stroke();
     });
@@ -712,7 +695,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
 
   useEffect(() => {
     requestDraw();
-  }, [board, overlays, side, mirror, tool, selectedPart, selectedNail, selectedPin, selectedTrace, selectedNet, activeOverlayId, measureA, measureB, urls, linkedCamera]);
+  }, [board, overlays, side, mirror, tool, selectedPart, selectedNail, selectedPin, selectedTrace, selectedNet, activeOverlayId, measureA, measureB, urls, linkedCamera, appearance]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -927,8 +910,8 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
           const copper=pickBoardCopper(liveBoard,world.x,world.y,cam.current.zoom,{
             pin:(p,i)=>acceptsSide(p.side,current.side)&&(layerRef.current.pads!==false||i===current.selectedPin||Boolean(current.selectedNet&&p.net===current.selectedNet)),
             nail:(p,i)=>acceptsSide(p.side,current.side)&&(layerRef.current.vias!==false||i===current.selectedNail||Boolean(current.selectedNet&&p.net===current.selectedNet)),
-            trace:(s,i)=>eligibleTrace(liveBoard,s,current.side)||i===current.selectedTrace,
-            tracePriority:s=>{const r=segmentRole(liveBoard,s,assignmentRef.current);return r===current.side?0:r==="inner"?1:2;}
+            trace:(s,i)=>eligibleTrace(liveBoard,s,current.side)||(i===current.selectedTrace&&selectionLayerVisible(liveBoard,s,layerRef.current,current.side,assignmentRef.current)),
+            tracePriority:s=>{const r=drawingFace(liveBoard,s,assignmentRef.current);return r===current.side?0:r==="inner"?1:2;}
           });
           if(copper?.kind==="pin")current.selectPin(copper.index);
           else if(copper?.kind==="nail")current.selectNail(copper.index);

@@ -355,10 +355,12 @@ test("selected network stays complete on physical faces without exposing other h
   const { selectedRouteVisible }=await import("./layers.ts");
   const board={format:"KiCad",copperStack:["F.Cu","In1.Cu","B.Cu"]};
   const segment=(net:string,layer:string)=>({net,layer});
-  assert.equal(selectedRouteVisible(board,segment("SIG","B.Cu"),"SIG","top",false),true);
+  assert.equal(selectedRouteVisible(board,segment("SIG","B.Cu"),"SIG","top",false),false);
+  assert.equal(selectedRouteVisible(board,segment("SIG","B.Cu"),"SIG","top",false,{},{bottomCopper:true}),true);
   assert.equal(selectedRouteVisible(board,segment("SIG","B.Cu"),"SIG","top",true),false);
   assert.equal(selectedRouteVisible(board,segment("SIG","B.Cu"),"SIG","bottom",true),true);
-  assert.equal(selectedRouteVisible(board,segment("SIG","In1.Cu"),"SIG","top",true),true);
+  assert.equal(selectedRouteVisible(board,segment("SIG","In1.Cu"),"SIG","top",true),false);
+  assert.equal(selectedRouteVisible(board,segment("SIG","In1.Cu"),"SIG","top",true,{},{inner1:true}),true);
   assert.equal(selectedRouteVisible(board,segment("OTHER","F.Cu"),"SIG","top",true),false);
   assert.equal(selectedRouteVisible(board,segment("SIG","F.SilkS"),"SIG","top",false),false);
 });

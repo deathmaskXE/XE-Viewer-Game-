@@ -2,7 +2,7 @@ import type {SurfaceSelection} from "@/lib/board/route3d";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { Pcb1914 } from "@/components/bench/Pcb3D";
 const Pcb3D = lazy(() => import("@/components/bench/Pcb3DGate"));
-const GeneratedPcb3D=lazy(()=>import("@/components/bench/GeneratedPcb3D"));
+const GeneratedPcb3D=lazy(()=>import("@/components/bench/GeneratedPcb3DGate"));
 import type {GeneratedSelection} from "@/lib/board/generated-pcb";
 import {
   Box,
@@ -32,7 +32,7 @@ import { DiagramPane } from "@/components/bench/DiagramPane";
 import { FolderGallery } from "@/components/bench/FolderGallery";
 import { TranslationPanel } from "@/components/bench/TranslationPanel";
 import { Viewport, type ViewportHandle } from "@/components/bench/Viewport";
-import { DEFAULT_BOARD_LAYERS, BOARD_LAYER_NAMES, TRACE_COLORS, ROLE_LABEL, defaultLayerVisible, getLayerRows, type BoardLayer, type BoardLayerState, type CopperRole, type LayerAssignments } from "@/lib/board/layers";
+import { DEFAULT_BOARD_LAYERS, BOARD_LAYER_NAMES, copperColor, ROLE_LABEL, defaultLayerVisible, getLayerRows, type BoardLayer, type BoardLayerState, type CopperRole, type CopperAppearance, type LayerAssignments } from "@/lib/board/layers";
 import { prepare } from "@/lib/board/geometry";
 import type { LinkedCamera } from "@/lib/board/camera";
 import { UNIT_PRESETS } from "@/lib/board/units";
@@ -97,6 +97,7 @@ export function Bench() {
   const rearOpen = side === "both";
   useEffect(()=>{if(!rearOpen)setLinkedCamera(null);},[rearOpen]);
   const [syncLayers, setSyncLayers] = useState(false);
+  const [appearance,setAppearance]=useState<CopperAppearance>("mask");
   const [frontLayers, setFrontLayers] = useState<BoardLayerState>({...DEFAULT_BOARD_LAYERS});
   const [rearLayers, setRearLayers] = useState<BoardLayerState>({...DEFAULT_BOARD_LAYERS});
   const layerAssignments:LayerAssignments=project?.layerAssignments??EMPTY_LAYER_ASSIGNMENTS;
@@ -118,7 +119,7 @@ export function Bench() {
     const uncertain=routing.filter(r=>r.role==="unknown");
     const hasGeometry=routing.some(r=>r.segments+r.zones>0);
     const preset=(which:"top"|"bottom"|"inner"|"all")=>{
-      const patch=Object.fromEntries(routing.map(r=>[r.key,which==="all"||r.role===which]));
+      const patch=Object.fromEntries(routing.map(r=>[r.key,which==="all"||r.face===which]));
       if(syncLayers){setFrontLayers(p=>({...p,...patch}));setRearLayers(p=>({...p,...patch}));}
       else if(face==="front")setFrontLayers(p=>({...p,...patch}));else setRearLayers(p=>({...p,...patch}));
     };
@@ -126,7 +127,7 @@ export function Bench() {
     return <details className="border-b border-border bg-bg-elevated px-2 py-1 text-xs" open>
       <summary className="cursor-pointer font-semibold">☷ CAPAS · {face==="front"?"TOP → BOTTOM":"BOTTOM → TOP"} {count>0?` · ${count} internas`:""}</summary>
       <div className="flex flex-wrap gap-x-3 gap-y-1 pt-2" aria-label="Leyenda de cobre">
-        {(["top","bottom","inner","unknown"] as const).map(role=><span key={role} className="inline-flex items-center gap-1 text-muted"><span className="inline-block size-2.5 rounded-sm border border-white/25" style={{background:TRACE_COLORS[role]}}/>{ROLE_LABEL[role]}</span>)}
+        {(["top","bottom","inner","unknown"] as const).map(role=><span key={role} className="inline-flex items-center gap-1 text-muted"><span className="inline-block size-2.5 rounded-sm border border-white/25" style={{background:copperColor(role,appearance)}}/>{ROLE_LABEL[role]}</span>)}
       </div>
       {hasGeometry?<div className="flex flex-wrap items-center gap-1 py-2">
         {(["all","top","bottom","inner"] as const).map(role=><Button key={role} size="sm" variant="quiet" className="h-7 px-2 text-xs" onClick={()=>preset(role)}>{role==="all"?"Todas":role==="top"?"Solo frontal":role==="bottom"?"Solo trasera":"Solo internas"}</Button>)}
@@ -134,17 +135,17 @@ export function Bench() {
       {routing.length>0&&<div className="flex max-h-36 flex-wrap items-start gap-1.5 overflow-auto pb-2">
         {routing.map(row=><div key={row.key} className="flex max-w-full items-center gap-1.5 rounded border border-border bg-bg px-2 py-1">
           <label className="inline-flex items-center gap-1.5" title={`${row.source??"Sin capa explícita"} · ${row.segments} segmentos · ${row.zones} polígonos`}>
-            <input type="checkbox" aria-label={`Mostrar ${row.label}`} checked={state[row.key]??defaultLayerVisible(row.role,view,row.key)} onChange={e=>setBoardLayer(face,row.key,e.target.checked)}/>
-            <span className="size-2.5 shrink-0 rounded-sm" style={{background:TRACE_COLORS[row.role]}}/>
+            <input type="checkbox" aria-label={`Mostrar ${row.label}`} checked={state[row.key]??defaultLayerVisible(row.role,view,row.key,row.face)} onChange={e=>setBoardLayer(face,row.key,e.target.checked)}/>
+            <span className="size-2.5 shrink-0 rounded-sm" style={{background:copperColor(row.role,appearance)}}/>
             <span>{row.label}</span><span className="text-muted">{row.segments}{row.zones?` + ${row.zones} z`:""}</span>
           </label>
           {row.assignable&&row.source&&<select aria-label={`Asignar ${row.label}`} title="Confirma la posición física consultando el boardview original; se guarda para este proyecto." className="max-w-[105px] rounded border border-border bg-bg-elevated px-1 py-0.5 text-xs" value={row.manual?row.role:""} onChange={e=>void assignLayer(row.source!,e.target.value?e.target.value as CopperRole:null)}><option value="">Confirmar</option><option value="top">Frontal</option><option value="bottom">Trasera</option><option value="inner">Interna</option></select>}
         </div>)}
       </div>}
-      {uncertain.length>0&&<p className="pb-2 text-amber-200">{uncertain.length} capa(s) sin posición física verificada. Gris, hasta confirmarlas con el archivo original.</p>}
+      {uncertain.length>0&&<p className="pb-2 text-amber-200">{uncertain.length} capa(s) sin posición física verificada. La cara de referencia se respeta; confirma la profundidad con el archivo original.</p>}
       <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-border pt-2 pb-1">
         {(["components","pads","vias","outline","zones"] as BoardLayer[]).filter(k=>k!=="zones"||Boolean(board.copperZones?.length)).map(k=>check(k,BOARD_LAYER_NAMES[k]))}
-        {graphics.map(row=><label key={row.key} className="inline-flex items-center gap-1"><input type="checkbox" checked={state[row.key]??defaultLayerVisible(row.role,view,row.key)} onChange={e=>setBoardLayer(face,row.key,e.target.checked)}/>{row.label}</label>)}
+        {graphics.map(row=><label key={row.key} className="inline-flex items-center gap-1"><input type="checkbox" checked={state[row.key]??defaultLayerVisible(row.role,view,row.key,row.face)} onChange={e=>setBoardLayer(face,row.key,e.target.checked)}/>{row.label}</label>)}
       </div>
     </details>;
   };
@@ -539,7 +540,8 @@ export function Bench() {
         {showBoardTools ? <>
         {board&&<Button variant="primary" disabled={importing} onClick={()=>{openFiles(false);openParts(false);setViewer("generated");}}><Box className="size-4"/>Generar PCB 3D</Button>}
         <Button variant="quiet" disabled={importing} onClick={() => {beforeImportIds.current=project?.diagrams.map(d=>d.id)??[];compareRef.current?.click();}}>Comparar diagrama</Button>
-        {board && rearOpen ? <Button variant={syncLayers ? "primary" : "quiet"} aria-pressed={syncLayers} onClick={() => { if (!syncLayers && board) { const values={...frontLayers,...Object.fromEntries(getLayerRows(board,layerAssignments,"top").map(r=>[r.key,frontLayers[r.key]??defaultLayerVisible(r.role,"top",r.key)]))};setFrontLayers(values);setRearLayers(values); } setSyncLayers(!syncLayers); }}>{syncLayers ? "🔗 Capas sincronizadas" : "🔓 Capas independientes"}</Button> : null}
+        {board && rearOpen ? <Button variant={syncLayers ? "primary" : "quiet"} aria-pressed={syncLayers} onClick={() => { if (!syncLayers && board) { const values={...frontLayers};setFrontLayers(values);setRearLayers(values); } setSyncLayers(!syncLayers); }}>{syncLayers ? "🔗 Capas sincronizadas" : "🔓 Capas independientes"}</Button> : null}
+        <Button size="sm" variant={appearance==="layers"?"primary":"quiet"} aria-pressed={appearance==="layers"} onClick={()=>setAppearance(v=>v==="mask"?"layers":"mask")}>{appearance==="mask"?"Máscara verde":"Colores por capa"}</Button>
         <Button variant={rearOpen ? "primary" : "quiet"} aria-pressed={rearOpen} onClick={() => setSide(rearOpen ? "top" : "both")}>Dos caras</Button>
         <div className="flex rounded-panel border border-border p-1">
           {(
@@ -716,7 +718,7 @@ export function Bench() {
                 <p>Placa: KiCad (.kicad_pcb y .kicad_mod), .bin con contenido compatible, .brd (con o sin cifra de OpenBoardView), BRD2, .bvr, .pcb de XinZhiZao, GenCAD, ASCII de Altium, CSV y JSON.</p>
                 <p>Una imagen abierta sola se muestra como documento. Si eliges una placa y una imagen juntas, la imagen se alinea como overlay. También abre PDF, SVG y Photoshop (.psd, .psb).</p>
                 <p>Abrir carpeta muestra sus imágenes y PDF como una galería, incluso dentro de subcarpetas. No requiere ZIP.</p>
-                <p>Toca una pista o un pin: su recorrido completo se resalta delante y detrás, conservando el color de cada capa física. Las cámaras de Dos caras siguen las mismas coordenadas. En un Photoshop, abre el panel de la derecha para ver y ocultar capas.</p>
+                <p>Toca una pista o un pin: su recorrido completo se resalta delante y detrás, respetando la cara mostrada y las capas que actives. Las cámaras de Dos caras siguen las mismas coordenadas. En un Photoshop, abre el panel de la derecha para ver y ocultar capas.</p>
                 <p>Rueda zoom. Arrastrar mueve. F encuadra. 1 2 3 cambian de cara. M espejo. N navegar, V mover overlay, C medir. / buscar.</p>
               </div>
             </details>
@@ -741,9 +743,10 @@ export function Bench() {
               ) : ready ? (
                 <section className="flex min-w-0 flex-1 flex-col">
                 {board ? layerControls(side==="bottom"?"rear":"front") : null}
-                {board && rearOpen ? <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Frontal · rojo</h2> : null}
+                {board && rearOpen ? <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Frontal</h2> : null}
                 <Viewport
                   layers={side==="bottom"?rearLayers:frontLayers}
+                  appearance={appearance}
                   layerAssignments={layerAssignments}
                   ref={viewRef}
                   linked={rearOpen}
@@ -763,9 +766,9 @@ export function Bench() {
                 <div className="flex flex-1 items-center justify-center text-sm text-muted">Abriendo la mesa…</div>
               )}
               {rearOpen && board && !project?.folder ? <section className="flex min-w-0 flex-1 flex-col border-l border-border bg-bg-elevated">
-                <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Inferior · cyan</h2>
+                <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Inferior</h2>
                 {layerControls("rear")}
-                {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={rearLayers} layerAssignments={layerAssignments} linked linkedCamera={linkedCamera} pane="rear" onCameraSync={setLinkedCamera} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
+                {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={rearLayers} appearance={appearance} layerAssignments={layerAssignments} linked linkedCamera={linkedCamera} pane="rear" onCameraSync={setLinkedCamera} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
               </section> : null}
               {!board && ready && !project?.folder && (project?.overlays.length ?? 0) === 0 && (project?.diagrams.length ?? 0) === 0 ? (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center">

@@ -1,9 +1,11 @@
 import * as THREE from "three";
+import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
+import type {Side} from "../../lib/board/types.ts";
 import type {XeGlbSource} from "../../lib/board/generated-glb.ts";
 import type {GeneratedPlan,GeneratedSelection,Primitive,GeneratedZone} from "../../lib/board/generated-pcb.ts";
-import {TRACE_SELECTED_FILL,TRACE_SELECTION_OUTLINE,TRACE_COLORS} from "../../lib/board/layers.ts";
+import {TRACE_SELECTED_FILL,TRACE_SELECTION_OUTLINE,copperColor,MASK_BODY_COLOR,type CopperAppearance} from "../../lib/board/layers.ts";
 
-type MeshGroup={object:THREE.Object3D;layerIds:string[];part:boolean;span:boolean;items?:Primitive[];zoneRefs?:GeneratedZone[]};
+type MeshGroup={object:THREE.Object3D;layerIds:string[];part:boolean;partSide?:Side;span:boolean;items?:Primitive[];zoneRefs?:GeneratedZone[]};
 export type Model3D={root:THREE.Group;body:THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>;groups:MeshGroup[]};
 export type PickedPrimitive={selection:GeneratedSelection;net:string};
 const box=()=>new THREE.BoxGeometry(1,1,1);
@@ -14,18 +16,18 @@ const highlightHits=new WeakMap<THREE.Group,MeshGroup[]>();
 function createPrimitiveGroups(items:Primitive[],selected=false,xray=true){
   const result:MeshGroup[]=[],buckets=new Map<string,Primitive[]>();
   for(const p of items){
-    const key=[p.kind,p.shape,p.layerIds.join("|"),selected?TRACE_SELECTED_FILL:p.color].join(";");
+    const key=[p.kind,p.shape,p.layerIds.join("|"),p.partSide??"",p.finish??"",selected?TRACE_SELECTED_FILL:p.color].join(";");
     const bucket=buckets.get(key)??[];bucket.push(p);buckets.set(key,bucket);
   }
   const dummy=new THREE.Object3D();
   for(const group of buckets.values()){
-    const sample=group[0],geometry=sample.shape==="box"?box():cylinder();
+    const sample=group[0],geometry=sample.shape==="rounded"?new RoundedBoxGeometry(1,1,1,2,.075):sample.shape==="box"?box():cylinder();
     const material=selected?new THREE.MeshBasicMaterial({color:TRACE_SELECTED_FILL,toneMapped:false,transparent:xray,depthTest:!xray,depthWrite:false}):
       sample.kind==="trace"?new THREE.MeshBasicMaterial({color:sample.color,toneMapped:false}):
-      new THREE.MeshStandardMaterial({color:sample.color,metalness:sample.kind==="part"?.05:.55,roughness:sample.kind==="part"?.76:.45});
+      new THREE.MeshStandardMaterial({color:sample.color,metalness:sample.finish==="metal"?.63:sample.kind==="part"?.08:.42,roughness:sample.finish==="metal"?.3:sample.kind==="part"?.68:.42});
     const mesh=new THREE.InstancedMesh(geometry,material,group.length);
     mesh.name=(sample.kind==="part"?"Cuerpos aproximados":sample.kind==="pin"?"Pads":sample.kind==="nail"?"Vías/puntos": "Pistas")+" · "+sample.layerIds.join(", ");
-    mesh.userData={kind:sample.kind,layerIds:sample.layerIds};
+    mesh.userData={kind:sample.kind,layerIds:sample.layerIds,componentClass:sample.componentClass,partSide:sample.partSide};
     const outline=selected&&sample.kind!=="part"?new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:black,toneMapped:false,transparent:xray,depthTest:!xray,depthWrite:false}),group.length):null;
     const joins=selected&&sample.kind==="trace"?new THREE.InstancedMesh(cylinder(),material,group.length*2):null;
     const joinOutline=joins&&outline?new THREE.InstancedMesh(joins.geometry,outline.material,group.length*2):null;
@@ -56,7 +58,7 @@ function createPrimitiveGroups(items:Primitive[],selected=false,xray=true){
     mesh.computeBoundingSphere();mesh.renderOrder=selected?21:3;
     const span=sample.kind==="nail"&&sample.layerIds.length>1;
     if(outline){outline.computeBoundingSphere();outline.renderOrder=20;outline.name="Contorno selección";result.push({object:outline,layerIds:sample.layerIds,part:false,span});}
-    result.push({object:mesh,layerIds:sample.layerIds,part:sample.kind==="part",span,items:group});
+    result.push({object:mesh,layerIds:sample.layerIds,part:sample.kind==="part",partSide:sample.partSide,span,items:group});
     if(joins&&joinOutline){for(const [object,order,name] of [[joinOutline,20,"Contorno de unión"],[joins,21,"Uniones visuales"]] as const){object.name=name;object.renderOrder=order;object.computeBoundingSphere();result.push({object,layerIds:sample.layerIds,part:false,span:false});}}
   }
   return result;
@@ -71,7 +73,7 @@ function createZoneGroups(plan:GeneratedPlan,zones:GeneratedZone[],selected=fals
       const a=zone.points[i],b=zone.points[(i+1)%zone.points.length];vertices.push(...a,...b);refs.push(zone);
     }
     const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices,3));
-    const mesh=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:selected?TRACE_SELECTED_FILL:TRACE_COLORS[l.role],transparent:true,opacity:selected?1:.45,depthTest:selected?!xray:true,depthWrite:false,toneMapped:false}));
+    const mesh=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:selected?TRACE_SELECTED_FILL:copperColor(l.role),transparent:true,opacity:selected?1:.45,depthTest:selected?!xray:true,depthWrite:false,toneMapped:false}));
     mesh.name="Límites de zonas · "+l.id;mesh.userData={kind:"zone",layerIds:[l.id]};mesh.renderOrder=selected?22:2;
     result.push({object:mesh,layerIds:[l.id],part:false,span:false,zoneRefs:refs});
   }
@@ -84,26 +86,32 @@ export function createGeneratedModel(plan:GeneratedPlan):Model3D{
   for(const h of plan.holes)shape.holes.push(new THREE.Path(h.map(p=>new THREE.Vector2(p.x,p.y))));
   const bodyGeometry=new THREE.ExtrudeGeometry(shape,{depth:Math.max(.035,plan.thickness),bevelEnabled:false,curveSegments:1,steps:1});
   bodyGeometry.rotateX(-Math.PI/2);bodyGeometry.translate(0,plan.bottom,0);
-  const body=new THREE.Mesh(bodyGeometry,new THREE.MeshStandardMaterial({color:0x315d43,metalness:.04,roughness:.88,side:THREE.DoubleSide}));
+  const body=new THREE.Mesh(bodyGeometry,new THREE.MeshStandardMaterial({color:MASK_BODY_COLOR,metalness:.055,roughness:.58,side:THREE.DoubleSide}));
   body.name="Laminado · "+(plan.outlineKind==="bounds"?"envolvente estimada":"contorno de origen");root.add(body);
   const groups=[...createPrimitiveGroups(plan.primitives),...createZoneGroups(plan,plan.zones)];
   for(const g of groups)root.add(g.object);
   return {root,body,groups};
 }
-export function applyModelVisibility(model:Model3D,plan:GeneratedPlan,layers:Set<string>,xray:boolean,components:boolean){
-  const visibleIds=new Set(plan.layers.filter(l=>layers.has(l.id)&&(xray||(l.role!=="inner"&&l.role!=="unknown"))).map(l=>l.id));
-  model.body.material.transparent=xray;model.body.material.opacity=xray?.23:1;model.body.material.depthWrite=!xray;model.body.material.needsUpdate=true;
+export function applyModelVisibility(model:Model3D,plan:GeneratedPlan,layers:Set<string>,xray:boolean,components:boolean,face:Side="both",appearance:CopperAppearance="mask"){
+  const visibleIds=new Set(plan.layers.filter(l=>layers.has(l.id)&&(xray||l.role==="top"||l.role==="bottom"||l.role==="unknown"&&(l.referenceSide==="top"||l.referenceSide==="bottom"))).map(l=>l.id));
+  model.body.material.transparent=xray;model.body.material.opacity=xray?.46:1;model.body.material.depthWrite=!xray;model.body.material.needsUpdate=true;
   model.body.renderOrder=xray?1:0;
-  for(const g of model.groups)g.object.visible=g.part?components:(!g.span||xray)&&g.layerIds.some(id=>visibleIds.has(id));
+  const roles=new Map(plan.layers.map(l=>[l.id,l.role]));
+  for(const g of model.groups){
+    g.object.visible=g.part?components&&(face==="both"||g.partSide===face||g.partSide==="both"):(!g.span||xray)&&g.layerIds.some(id=>visibleIds.has(id));
+    if(g.object.userData.kind==="trace"||g.object.userData.kind==="zone"){
+      const role=roles.get(g.layerIds[0]);if(role)(g.object as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.color.set(copperColor(role,appearance));
+    }
+  }
   return visibleIds;
 }
-export function createGeneratedHighlight(plan:GeneratedPlan,net:string,selection:GeneratedSelection|null,layers:Set<string>,xray:boolean,components:boolean,complete=true){
+export function createGeneratedHighlight(plan:GeneratedPlan,net:string,selection:GeneratedSelection|null,layers:Set<string>,xray:boolean,components:boolean,complete=true,face:Side="both"){
   const root=new THREE.Group();root.name="Red seleccionada · azul";
   const include=(p:Primitive|GeneratedZone)=>Boolean((net&&p.net===net)||(selection&&p.kind===selection.kind&&p.index===selection.index));
   // Complete selection is a diagnostic overlay independent of the laminate's
   // X-ray/visibility state. No filter can silently truncate a selected net.
   const diagnostic=complete||xray;
-  const items=plan.primitives.filter(p=>include(p)&&(p.kind==="part"?components:(complete||p.layerIds.some(id=>layers.has(id))))&&(!(p.kind==="nail"&&p.layerIds.length>1)||diagnostic));
+  const items=plan.primitives.filter(p=>include(p)&&(p.kind==="part"?components&&(complete||face==="both"||p.partSide===face||p.partSide==="both"):(complete||p.layerIds.some(id=>layers.has(id))))&&(!(p.kind==="nail"&&p.layerIds.length>1)||diagnostic));
   const groups=[...createPrimitiveGroups(items,true,diagnostic),...createZoneGroups(plan,plan.zones.filter(z=>include(z)&&(complete||layers.has(z.layerId))),true,diagnostic)];
   for(const g of groups)root.add(g.object);
   // Keep only original selectable primitives in the overlay hit map.

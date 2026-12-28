@@ -1,10 +1,11 @@
 import type {Board,BoardPoint,BoardSegment,Side} from "./types.ts";
-import {layerRole,segmentRole,TRACE_COLORS,type LayerAssignments,type CopperRole} from "./layers.ts";
+import {componentEnvelope,type ComponentClass} from "./component-style.ts";
+import {layerRole,segmentRole,copperColor,type LayerAssignments,type CopperRole} from "./layers.ts";
 
 export type GeneratedLayer={id:string;label:string;role:CopperRole|"unknown";y:number;thickness:number;verified:boolean;sourceId?:string;referenceSide?:Side};
 export type GeneratedKind="trace"|"pin"|"nail"|"part"|"zone";
 export type GeneratedSelection={kind:GeneratedKind;index:number};
-export type Primitive={kind:Exclude<GeneratedKind,"zone">;index:number;net:string;layerIds:string[];color:string;shape:"box"|"cylinder";center:[number,number,number];size:[number,number,number];angle:number};
+export type Primitive={kind:Exclude<GeneratedKind,"zone">;index:number;net:string;layerIds:string[];color:string;shape:"box"|"cylinder"|"rounded";partSide?:Side;componentClass?:ComponentClass;finish?:"metal"|"body";center:[number,number,number];size:[number,number,number];angle:number};
 export type GeneratedZone={kind:"zone";index:number;layerId:string;net:string;points:[number,number,number][]};
 export type GeneratedPlan={
   name:string;format:string;origin:BoardPoint;unitsPerMm:number;outline:BoardPoint[];holes:BoardPoint[][];outlineKind:"source"|"stitched"|"bounds";gapMm:number;
@@ -58,11 +59,12 @@ function dims(points:BoardPoint[]){
   for(const p of points)if(good(p)){minX=Math.min(minX,p.x);minY=Math.min(minY,p.y);maxX=Math.max(maxX,p.x);maxY=Math.max(maxY,p.y);}
   return {minX,minY,maxX,maxY};
 }
-function identityColor(name:string,device?:string){
-  if(/^C\d/i.test(name))return "#bbaa88";
-  if(/^(J|CN|P)\d/i.test(name))return "#87959d";
-  if(/^(R|D|L|F)\d/i.test(name))return "#353a40";
-  return /(?:capacitor|cap_)/i.test(device??"")?"#bbaa88":"#242d36";
+export type GeneratedFace="top"|"bottom"|"inner"|"all"|"exterior"|"unknown";
+export function generatedFaceLayerIds(plan:GeneratedPlan,face:GeneratedFace):Set<string>{
+  return new Set(plan.layers.filter(l=>{
+    const drawing=l.role==="unknown"?(l.referenceSide==="top"||l.referenceSide==="bottom"?l.referenceSide:"unknown"):l.role;
+    return face==="all"||face==="exterior"&&(drawing==="top"||drawing==="bottom")||face===drawing;
+  }).map(l=>l.id));
 }
 
 export function generatePcbPlan(board:Board,assignments:LayerAssignments={},unitsOverride?:number):GeneratedPlan{
@@ -151,7 +153,7 @@ export function generatePcbPlan(board:Board,assignments:LayerAssignments={},unit
     const l=layerMap.get(id)!;const a=local({x:s.x1,y:s.y1}),b=local({x:s.x2,y:s.y2}),len=Math.hypot(b.x-a.x,b.y-a.y);
     if(!finite(len)||len<=0)return;
     const width=positive(s.width)?mm(s.width):.08;if(!positive(s.width))stats.unknownWidths++;
-    primitives.push({kind:"trace",index,net:s.net??"",layerIds:[id],color:TRACE_COLORS[l.role],shape:"box",center:[(a.x+b.x)/2,l.y,-(a.y+b.y)/2],size:[len,Math.max(l.thickness,.015),width],angle:Math.atan2(b.y-a.y,b.x-a.x)});stats.traces++;if(l.role==="unknown")stats.unplacedTraces++;
+    primitives.push({kind:"trace",index,net:s.net??"",layerIds:[id],color:copperColor(l.role),shape:"box",center:[(a.x+b.x)/2,l.y,-(a.y+b.y)/2],size:[len,Math.max(l.thickness,.015),width],angle:Math.atan2(b.y-a.y,b.x-a.x)});stats.traces++;if(l.role==="unknown")stats.unplacedTraces++;
   });
   const pinsByPart=board.parts.map(()=>[] as number[]);
   board.pins.forEach((p,i)=>{
@@ -184,25 +186,34 @@ export function generatePcbPlan(board:Board,assignments:LayerAssignments={},unit
     if(part.side==="both"||/^(?:via|vía)(?:\s*\d+)?$/i.test(part.name.trim())){stats.omittedParts++;return;}
     const pins=pinsByPart[i].map(j=>board.pins[j]).filter(good);
     if(!pins.length&&!good(part.center)){stats.omittedParts++;return;}
-    let center=good(part.center)?local(part.center):local(pins[0]),w=.7,h=.5,angle=0;
-    if(pins.length===2){
-      const a=local(pins[0]),b=local(pins[1]),distance=Math.hypot(b.x-a.x,b.y-a.y);
-      if(distance>.01){center={x:(a.x+b.x)/2,y:(a.y+b.y)/2};w=Math.max(.22,distance*.75);h=Math.max(.2,Math.min(w*.75,.9));angle=Math.atan2(b.y-a.y,b.x-a.x);}
-    }else if(pins.length>1){const b=dims(pins);center=local({x:(b.minX+b.maxX)/2,y:(b.minY+b.maxY)/2});w=Math.max(.4,mm(b.maxX-b.minX)*.82);h=Math.max(.4,mm(b.maxY-b.minY)*.82);}
-    if(positive(part.w)&&positive(part.h)){w=mm(part.w);h=mm(part.h);angle=0;}
-    const height=Math.min(/^(J|CN|P)\d/i.test(part.name)?3:1.8,Math.max(.28,Math.min(w,h)*.48));
-    const y=part.side==="bottom"?bottom-.065-height/2:top+.065+height/2;
-    primitives.push({kind:"part",index:i,net:"",layerIds:[],color:identityColor(part.name,part.device),shape:"box",center:[center.x,y,-center.y],size:[w,height,h],angle});stats.parts++;
+    const body=componentEnvelope(part,pins,units);
+    // A one-pad testpoint is represented by its pad, not a fictitious chip.
+    if(body.style.kind==="point"){stats.omittedParts++;return;}
+    const c=local(body.center),{w,h,height,angle,style}=body;
+    const face=part.side==="bottom"?-1:1;
+    const y=face===-1?bottom-.065-height/2:top+.065+height/2;
+    const make=(color:string,shape:Primitive["shape"],center:Primitive["center"],size:Primitive["size"],finish:Primitive["finish"])=>primitives.push({kind:"part",index:i,net:"",layerIds:[],color,shape,center,size,angle,partSide:part.side,componentClass:style.kind,finish});
+    if(style.endCaps&&pins.length===2){
+      const end=Math.max(.055,Math.min(w*.23,h*.42)),main=Math.max(.08,w-2*end);
+      make(style.color,"rounded",[c.x,y,c.y*-1],[main,height,h*.93],"body");
+      for(const sign of [-1,1]){
+        const d=sign*(w-end)/2;
+        make("#c4c9c9","rounded",[c.x+Math.cos(angle)*d,y,-c.y-Math.sin(angle)*d],[end,height*1.035,h],"metal");
+      }
+    }else{
+      make(style.color,"rounded",[c.x,y,-c.y],[w,height,h],style.metal?"metal":"body");
+    }
+    stats.parts++;
   });
   const notes=[
     outlineKind==="bounds"?"Contorno no cerrado: envolvente aproximada, no forma física certificada.":outlineKind==="stitched"?`Contorno reconstruido a partir de bordes registrados${recovered.gapMm?` (microuniones hasta ${recovered.gapMm.toFixed(3)} mm)`:""}.`:"Contorno registrado en el archivo.",
     exactStack?(layers.some(l=>!l.verified)?"Alturas de cobre registradas; capas sin altura explícita aproximadas.":"Alturas de cobre explícitas del archivo."):declaredThickness?"Espesor declarado; profundidades de cobre aproximadas.":"Espesor ilustrativo de 1.6 mm; profundidad de capas aproximada.",
-    "Cuerpos de componentes y formas de pads son representaciones aproximadas; no modelos de fabricante.",
+    "Componentes diferenciados por referencia: cuerpos y terminales aproximados según los pads y la huella disponibles; no modelos de fabricante.",
     "Zonas de cobre: límites registrados. No se inventan pistas, conexiones ni capas internas.",
   ];
-  if(references.size)notes.push(`${stats.unplacedTraces} tramos y ${stats.unplacedZones} zonas sin profundidad confirmada se conservan en planos de referencia grises. En azul muestran la red registrada, no una ubicación física verificada. Confirma las capas desde el boardview 2D. No se inventan vías entre los planos.`);
+  if(references.size)notes.push(`${stats.unplacedTraces} tramos y ${stats.unplacedZones} zonas sin profundidad confirmada se conservan en planos de referencia identificados. En azul muestran la red registrada, no una ubicación física verificada. Confirma las capas desde el boardview 2D. No se inventan vías entre los planos.`);
   if(stats.omittedPads)notes.push(`${stats.omittedPads} pads sin capa de cobre utilizable.`);
-  if(stats.omittedParts)notes.push(`${stats.omittedParts} referencias sin posición o cara de componente utilizable, o referencias de vía, no se representan como cuerpos 3D.`);
+  if(stats.omittedParts)notes.push(`${stats.omittedParts} referencias de puntos/vías o sin cuerpo utilizable se representan mediante sus pads, si existen.`);
   if(stats.unknownWidths||stats.padMarkers)notes.push(`${stats.unknownWidths} pistas sin ancho y ${stats.padMarkers} pads sin tamaño usan marcadores visuales.`);
   return {name:board.name,format:board.format,origin,unitsPerMm:units,outline:outline.map(local),holes:holes.map(loop=>loop.map(local)),outlineKind,gapMm:recovered.gapMm,thickness,exactStack,declaredThickness,bottom,top,layers,primitives,zones,stats,notes};
 }
