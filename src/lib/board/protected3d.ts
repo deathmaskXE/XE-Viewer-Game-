@@ -5,3 +5,4 @@ export const plainAsset:AssetResolver=async(name,signal)=>{
   if(signal?.aborted)throw new DOMException("Carga cancelada","AbortError");
   return {url:ROOT+name,release:()=>{}};
 };
+

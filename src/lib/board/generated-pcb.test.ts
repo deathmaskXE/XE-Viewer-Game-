@@ -9,7 +9,9 @@ import {readGeneratedGlb} from "./generated-glb.ts";
 import {segmentRole,drawingFace,segmentLayerVisible,displayLayerKey,getLayerRows} from "./layers.ts";
 import {pickBoardCopper} from "./geometry.ts";
 import {netGeometry,pickSurfaceCopper} from "./route3d.ts";
-import {TRACE_COLORS,MASK_TRACE_COLORS,TRACE_SELECTED_FILL} from "./layers.ts";
+import {TRACE_COLORS,MASK_TRACE_COLORS,WIREFRAME_TRACE_COLORS,TRACE_SELECTED_FILL,copperColor} from "./layers.ts";
+import {generatedViewLayerIds,generatedPaneLayerIds,generatedViewRects} from "./generated-view.ts";
+import {XE_3D_ACCESS_PASSWORD} from "./access3d.ts";
 import type {Board,BoardSegment} from "./types.ts";
 import {createGeneratedModel,applyModelVisibility,createGeneratedHighlight,pickGenerated,exportGenerated,disposeGenerated} from "../../components/bench/generated-pcb-mesh.ts";
 
@@ -79,7 +81,7 @@ test("GLB binary export includes all stored layers and can be loaded by Three.js
   }
   Object.defineProperty(globalThis,"FileReader",{value:Reader,configurable:true});
   const p=generatePcbPlan(sample()),m=createGeneratedModel(p);
-  applyModelVisibility(m,p,new Set(["F.Cu"]),false,false);
+  applyModelVisibility(m,p,new Set(["F.Cu"]),false,false,"top","boardview");
   const bSource=sample();
   const bytes=await exportGenerated(m,{version:1,board:bSource,assignments:{},unitsPerMm:1}),view=new DataView(bytes);
   const reopened=await readGeneratedGlb(bytes);assert.ok(reopened);assert.deepEqual(reopened.board.segments.map(s=>s.net),bSource.segments.map(s=>s.net));assert.equal(reopened.unitsPerMm,1);
@@ -87,6 +89,8 @@ test("GLB binary export includes all stored layers and can be loaded by Three.js
   assert.equal(view.getUint32(0,true),0x46546c67);assert.equal(view.getUint32(4,true),2);assert.equal(view.getUint32(8,true),bytes.byteLength);
   const gltf=JSON.parse(new TextDecoder().decode(bytes.slice(20,20+view.getUint32(12,true))));
   assert.ok(gltf.extensionsUsed.includes("EXT_mesh_gpu_instancing"));
+  assert.ok(!gltf.nodes.some((n:{name?:string})=>n.name==="__XE_BOARDVIEW_PREVIEW"));
+  assert.equal(m.preview.visible,true);assert.equal(m.body.visible,false);
   assert.ok(gltf.nodes.some((n:{extras?:{layerIds?:string[]}})=>n.extras?.layerIds?.includes("In1.Cu")));
   const loaded=await new GLTFLoader().parseAsync(bytes,"");
   assert.ok(loaded.scene.children.length>0);
@@ -97,6 +101,8 @@ test("GLB binary export includes all stored layers and can be loaded by Three.js
 test("real Xbox 1914 SOC and Switch 2: complete recorded network in both faces and reference layers",async()=>{
   const soc=await parseBoard("SOC_Board.kicad_pcb",await readFile(new URL("../../../public/models/xbox1914/SOC_Board.kicad_pcb",import.meta.url)));
   const a=generatePcbPlan(soc);
+  assert.ok(generatedViewLayerIds(a,"top").has("In1.Cu"));assert.ok(generatedViewLayerIds(a,"bottom").has("In1.Cu"));
+  assert.ok(generatedViewLayerIds(a,"bottom").has("B.Cu"));assert.ok(!generatedViewLayerIds(a,"bottom").has("F.Cu"));
   assert.equal(a.stats.traces,1463);assert.equal(a.stats.unplacedTraces,0);assert.equal(a.exactStack,true);assert.equal(a.layers.length,4);
   const real=createGeneratedModel(a);const bytes=await exportGenerated(real);
   const loaded=await new GLTFLoader().parseAsync(bytes,"");assert.ok(loaded.scene.children.length);disposeGenerated(loaded.scene);disposeGenerated(real.root);
@@ -160,4 +166,50 @@ test("component bodies use classified materials, actual pad orientation and sepa
   const m=createGeneratedModel(p);const ids=generatedFaceLayerIds(p,"bottom");applyModelVisibility(m,p,ids,false,true,"bottom");
   assert.ok(m.groups.filter(g=>g.part&&g.object.visible).every(g=>g.partSide==="bottom"));
   disposeGenerated(m.root);
+});
+
+test("X-ray includes internal copper from superior and inferior while isolating the opposite face",()=>{
+  const p=generatePcbPlan(sample()),m=createGeneratedModel(p);
+  const front=generatedViewLayerIds(p,"top"),rear=generatedViewLayerIds(p,"bottom");
+  assert.deepEqual([...front].sort(),["F.Cu","In1.Cu"]);assert.deepEqual([...rear].sort(),["B.Cu","In1.Cu"]);
+  for(const [side,ids] of [["top",front],["bottom",rear]] as const){
+    const opaque=applyModelVisibility(m,p,ids,false,true,side);assert.ok(!opaque.has("In1.Cu"));
+    const xray=applyModelVisibility(m,p,ids,true,true,side);assert.ok(xray.has("In1.Cu"));
+    assert.equal(xray.has(side==="top"?"B.Cu":"F.Cu"),false);
+    assert.ok(m.groups.some(g=>g.object.visible&&g.layerIds.includes("In1.Cu")&&g.object.userData.kind==="trace"));
+    assert.equal(m.body.material.transparent,true);
+    const ray=new THREE.Raycaster(new THREE.Vector3(0,side==="top"?30:-30,0),new THREE.Vector3(0,side==="top"?-1:1,0));
+    assert.deepEqual(pickGenerated(m,ray),{selection:{kind:"trace",index:2},net:"SIG"});
+  }
+  const both=generatedViewLayerIds(p,"exterior");
+  assert.deepEqual([...generatedPaneLayerIds(p,both,"top")].sort(),["F.Cu","In1.Cu"]);
+  assert.deepEqual([...generatedPaneLayerIds(p,both,"bottom")].sort(),["B.Cu","In1.Cu"]);
+  for(const side of ["top","bottom"] as const){
+    const scope=generatedPaneLayerIds(p,both,side),h=createGeneratedHighlight(p,"SIG",null,scope,false,true,true,side,scope);
+    const traces=h.children.filter(o=>o.name.startsWith("Pistas"));
+    assert.equal(traces.reduce((n,o)=>n+(o as THREE.InstancedMesh).count,0),2);
+    assert.ok(traces.every(o=>o.userData.layerIds.every((id:string)=>scope.has(id))));
+    disposeGenerated(h);
+  }
+  disposeGenerated(m.root);
+});
+test("both-view layouts divide the renderer without overlap at desktop and mobile sizes",()=>{
+  assert.deepEqual(generatedViewRects(1001,502,true),[{x:0,y:0,width:500,height:502},{x:500,y:0,width:501,height:502}]);
+  assert.deepEqual(generatedViewRects(401,801,true),[{x:0,y:401,width:401,height:400},{x:0,y:0,width:401,height:401}]);
+  assert.deepEqual(generatedViewRects(1001,502,false),[{x:0,y:0,width:1001,height:502}]);
+});
+test("transparent Boardview keeps pickable copper and outlines but removes solid fill",()=>{
+  const p=generatePcbPlan(sample()),m=createGeneratedModel(p),ids=generatedViewLayerIds(p,"top");
+  applyModelVisibility(m,p,ids,false,true,"top","boardview");
+  assert.equal(m.body.visible,false);assert.equal(m.preview.visible,true);
+  assert.ok(m.outlines.some(g=>g.kind==="part"&&g.object.visible));
+  const part=m.groups.find(g=>g.part&&g.object.visible)!;
+  assert.equal((part.object as THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>).material.opacity,0);
+  assert.equal(copperColor("top","boardview"),WIREFRAME_TRACE_COLORS.top);
+  const ray=new THREE.Raycaster(new THREE.Vector3(0,30,8),new THREE.Vector3(0,-1,0));
+  assert.deepEqual(pickGenerated(m,ray),{selection:{kind:"trace",index:0},net:"SIG"});
+  applyModelVisibility(m,p,ids,false,true,"top","mask");
+  assert.equal(m.body.visible,true);assert.equal(m.preview.visible,false);
+  assert.equal((part.object as THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>).material.opacity,1);
+  disposeGenerated(m.root);assert.equal(XE_3D_ACCESS_PASSWORD,"xe2027");
 });

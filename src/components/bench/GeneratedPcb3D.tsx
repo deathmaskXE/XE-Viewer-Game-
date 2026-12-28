@@ -1,15 +1,17 @@
 import {useEffect,useMemo,useRef,useState} from "react";
 import * as THREE from "three";
 import {OrbitControls} from "three/addons/controls/OrbitControls.js";
-import {ArrowDown,ArrowUp,Box,Download,Layers,RotateCcw,ZoomIn,ZoomOut,ArrowLeft,Eye,Maximize2,PanelRight,Search,X} from "lucide-react";
+import {ArrowDown,ArrowUp,Box,Download,Layers,RotateCcw,ZoomIn,ZoomOut,ArrowLeft,Eye,Maximize2,PanelRight,Search,X,Columns2,FolderOpen,LockKeyhole} from "lucide-react";
 import {Button} from "@/components/ui/button";
+import {CopperAppearanceControl} from "./CopperAppearanceControl";
+import {generatedViewLayerIds,generatedPaneLayerIds,generatedViewRects,type ViewRect} from "@/lib/board/generated-view";
 import type {Board,Side} from "@/lib/board/types";
 import {generatePcbPlan,generatedFaceLayerIds,type GeneratedFace,type GeneratedPlan,type GeneratedSelection} from "@/lib/board/generated-pcb";
 import {copperColor,TRACE_SELECTED_FILL,segmentRole,layerRole,type CopperAppearance,type LayerAssignments} from "@/lib/board/layers";
 import {applyModelVisibility,createGeneratedHighlight,createGeneratedModel,disposeGenerated,exportGenerated,pickGenerated,type Model3D,type PickedPrimitive} from "./generated-pcb-mesh";
 
-export type Props={board:Board;assignments:LayerAssignments;unitsPerMm:number;initialNet:string;initialSelection:GeneratedSelection|null;onSelectionChange:(net:string,selected:GeneratedSelection|null)=>void;onReturn:(net:string,selected:GeneratedSelection|null)=>void};
-type SceneActions={view:(mode:"top"|"bottom"|"iso")=>void;zoom:(v:number)=>void;focus:(selection:GeneratedSelection)=>void;update:()=>void};
+export type Props={board:Board;assignments:LayerAssignments;unitsPerMm:number;initialNet:string;initialSelection:GeneratedSelection|null;onSelectionChange:(net:string,selected:GeneratedSelection|null)=>void;onReturn:(net:string,selected:GeneratedSelection|null)=>void;onOpenBoard:()=>void;onLock:()=>void};
+type SceneActions={view:(mode:"top"|"bottom"|"both"|"iso")=>void;zoom:(v:number)=>void;focus:(selection:GeneratedSelection)=>void;update:()=>void};
 export default function GeneratedPcb3D(props:Props){
   const [plan,setPlan]=useState<GeneratedPlan|null>(null),[error,setError]=useState("");
   useEffect(()=>{
@@ -24,20 +26,22 @@ export default function GeneratedPcb3D(props:Props){
   return <GeneratedWorkspace key={plan.name+plan.format} {...props} plan={plan}/>;
 }
 
-function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initialSelection,onReturn,onSelectionChange}:Props&{plan:GeneratedPlan}){
+function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initialSelection,onReturn,onSelectionChange,onOpenBoard,onLock}:Props&{plan:GeneratedPlan}){
   const [net,setNet]=useState(initialNet),[selection,setSelection]=useState<GeneratedSelection|null>(initialSelection);
-  const [xray,setXray]=useState(true),[completeRoute,setCompleteRoute]=useState(true),[components,setComponents]=useState(true),[filters,setFilters]=useState(()=>generatedFaceLayerIds(plan,"top"));
-  const [face,setFace]=useState<Side>("top"),[appearance,setAppearance]=useState<CopperAppearance>("mask");
+  const [xray,setXray]=useState(true),[completeRoute,setCompleteRoute]=useState(true),[components,setComponents]=useState(true),[filters,setFilters]=useState(()=>generatedViewLayerIds(plan,"top"));
+  const [face,setFace]=useState<Side>("top"),[dual,setDual]=useState(false),[appearance,setAppearance]=useState<CopperAppearance>("mask");
   const selectFace=(mode:GeneratedFace,orient=false)=>{
-    setFilters(generatedFaceLayerIds(plan,mode));
+    setFilters(generatedViewLayerIds(plan,mode));
+    if(mode==="top"||mode==="bottom")setDual(false);
+    else if(mode==="exterior")setDual(true);
     setCompleteRoute(mode==="all");
     setFace(mode==="top"||mode==="bottom"?mode:"both");
-    if(orient&&(mode==="top"||mode==="bottom"))actions.current?.view(mode);
+    if(orient&&(mode==="top"||mode==="bottom"||mode==="exterior"))actions.current?.view(mode==="exterior"?"both":mode);
   };
   const [inspector,setInspector]=useState(true),[netQuery,setNetQuery]=useState(""),[refQuery,setRefQuery]=useState("");
   const [ready,setReady]=useState(false),[error,setError]=useState(""),[exporting,setExporting]=useState(false),[exportNotice,setExportNotice]=useState("");
   const host=useRef<HTMLDivElement>(null),modelRef=useRef<Model3D|null>(null),actions=useRef<SceneActions|null>(null);
-  const latest=useRef({net,selection,xray,completeRoute,components,filters,face,appearance});latest.current={net,selection,xray,completeRoute,components,filters,face,appearance};
+  const latest=useRef({net,selection,xray,completeRoute,components,filters,face,dual,appearance});latest.current={net,selection,xray,completeRoute,components,filters,face,dual,appearance};
   const mounted=useRef(true);
   const networks=useMemo(()=>[...new Set([...board.pins.map(p=>p.net),...board.nails.map(p=>p.net),...board.segments.map(s=>s.net??""),...(board.copperZones??[]).map(z=>z.net??"")].filter(Boolean))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})),[board]);
   const pinsByPart=useMemo(()=>{const map=new Map<number,number[]>();board.pins.forEach((p,i)=>{const v=map.get(p.part)??[];v.push(i);map.set(p.part,v);});return map;},[board]);
@@ -58,50 +62,123 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
     let renderer:THREE.WebGLRenderer;
     try{renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});}catch{setError("WebGL no está disponible. Activa la aceleración gráfica.");return;}
     renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.setClearColor(0x111b25);renderer.outputColorSpace=THREE.SRGBColorSpace;
-    renderer.domElement.style.cssText="width:100%;height:100%;display:block;touch-action:none";renderer.domElement.setAttribute("aria-label","PCB 3D generado interactivo");el.appendChild(renderer.domElement);
-    const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(40,1,.01,10000);
+    renderer.domElement.style.cssText="position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none";renderer.domElement.setAttribute("aria-label","PCB 3D generado interactivo");el.appendChild(renderer.domElement);
+    const scene=new THREE.Scene();
     scene.add(new THREE.HemisphereLight(0xf8fcff,0x62738b,2.15));
     const key=new THREE.DirectionalLight(0xffffff,2.45);key.position.set(50,100,70);scene.add(key);
     const fill=new THREE.DirectionalLight(0xb2dbff,1.4);fill.position.set(-50,-70,-40);scene.add(fill);
-    const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.dampingFactor=.10;
-    let frame=0,stopped=false,dirty=true,highlight:THREE.Group|null=null;
-    let model:Model3D;try{model=createGeneratedModel(plan);}catch(e){controls.dispose();renderer.dispose();renderer.domElement.remove();setError(e instanceof Error?e.message:"Error al generar la geometría.");return;}
+    let frame=0,stopped=false,dirty=true,syncing=false;
+    let model:Model3D;try{model=createGeneratedModel(plan);}catch(e){renderer.dispose();renderer.domElement.remove();setError(e instanceof Error?e.message:"Error al generar la geometría.");return;}
     modelRef.current=model;scene.add(model.root);model.root.updateMatrixWorld(true);
-    const bounds=new THREE.Box3().setFromObject(model.root);const radius=Math.max(.5,bounds.getSize(new THREE.Vector3()).length()/2);
-    const fit=(view:"top"|"bottom"|"iso")=>{
-      controls.target.copy(bounds.getCenter(new THREE.Vector3()));
-      const aspect=Math.min(1,camera.aspect),distance=radius/Math.sin(camera.fov*Math.PI/360)/aspect*1.12;
-      const dir=view==="top"?new THREE.Vector3(0,1,.001):view==="bottom"?new THREE.Vector3(0,-1,-.001):new THREE.Vector3(.33,latest.current.face==="bottom"?-1:1,.8).normalize();
-      camera.position.copy(controls.target).addScaledVector(dir,distance);
-      controls.minDistance=radius*.008;controls.maxDistance=radius*36;camera.near=Math.max(.001,radius*.0005);camera.far=radius*80;camera.updateProjectionMatrix();controls.update();dirty=true;
+    const bounds=new THREE.Box3().setFromObject(model.root),radius=Math.max(.5,bounds.getSize(new THREE.Vector3()).length()/2),center=bounds.getCenter(new THREE.Vector3());
+    type Pane={side:"top"|"bottom";camera:THREE.PerspectiveCamera;controls:OrbitControls;target:HTMLDivElement;caption:HTMLSpanElement;rect:ViewRect;highlight:THREE.Group|null;visibility:boolean[];cleanup:()=>void};
+    const panes:Pane[]=[];
+    let primary:"top"|"bottom"="top",active:"top"|"bottom"="top";
+    const drawObjects=[...model.groups.map(g=>g.object),...model.outlines.map(g=>g.object)];
+    const currentPanes=()=>latest.current.dual?panes:[panes.find(p=>p.side===(latest.current.face==="bottom"?"bottom":latest.current.face==="top"?"top":primary))!];
+    const syncFrom=(pane:Pane)=>{
+      if(!latest.current.dual||syncing)return;
+      const other=panes.find(p=>p!==pane);if(!other)return;
+      syncing=true;const delta=pane.camera.position.clone().sub(pane.controls.target);
+      other.controls.target.copy(pane.controls.target);
+      other.camera.position.copy(other.controls.target).add(new THREE.Vector3(delta.x,-delta.y,-delta.z));
+      other.controls.update();syncing=false;dirty=true;
     };
-    const resize=()=>{const w=el.clientWidth,h=el.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();dirty=true;};
-    const observer=new ResizeObserver(resize);observer.observe(el);resize();fit("iso");
+    for(const side of ["top","bottom"] as const){
+      const camera=new THREE.PerspectiveCamera(40,1,.01,10000);
+      const target=document.createElement("div");target.style.cssText="position:absolute;touch-action:none;outline:none;cursor:grab";target.tabIndex=0;target.setAttribute("role","application");target.setAttribute("aria-label",side==="top"?"Vista superior PCB 3D":"Vista inferior PCB 3D");
+      const caption=document.createElement("span");caption.textContent=side==="top"?"SUPERIOR":"INFERIOR";caption.style.cssText="pointer-events:none;position:absolute;top:10px;left:10px;border:1px solid #47606c;background:#14232ddd;color:#dcebe7;border-radius:5px;font-size:11px;font-weight:600;padding:5px 8px";target.appendChild(caption);el.appendChild(target);
+      const controls=new OrbitControls(camera,target);controls.enableDamping=true;controls.dampingFactor=.10;
+      controls.minDistance=radius*.008;controls.maxDistance=radius*36;
+      camera.near=Math.max(.001,radius*.0005);camera.far=radius*80;camera.updateProjectionMatrix();
+      const pane:Pane={side,camera,controls,target,caption,rect:{x:0,y:0,width:1,height:1},highlight:null,visibility:[],cleanup:()=>{}};
+      const change=()=>{dirty=true;if(active===side)syncFrom(pane);};
+      const activate=()=>{active=side;};
+      controls.addEventListener("change",change);
+      target.addEventListener("pointerdown",activate,{capture:true});
+      target.addEventListener("wheel",activate,{capture:true,passive:true});
+      const ray=new THREE.Raycaster(),pointer=new THREE.Vector2();let start=[0,0];
+      const down=(e:PointerEvent)=>{start=[e.clientX,e.clientY];};
+      const up=(e:PointerEvent)=>{
+        if(e.button!==0||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;
+        const rect=target.getBoundingClientRect();if(!rect.width||!rect.height)return;
+        pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);ray.setFromCamera(pointer,camera);
+        ray.params.Line={threshold:Math.min(.15,radius*.003)};
+        applyPane(pane);chooseRef.current(pickGenerated(model,ray,pane.highlight));dirty=true;
+      };
+      target.addEventListener("pointerdown",down);target.addEventListener("pointerup",up);
+      pane.cleanup=()=>{controls.dispose();target.removeEventListener("pointerdown",activate,true);target.removeEventListener("wheel",activate,true);target.removeEventListener("pointerdown",down);target.removeEventListener("pointerup",up);target.remove();};
+      panes.push(pane);
+    }
+    let width=0,height=0;
+    function resize(){
+      const w=el!.clientWidth,h=el!.clientHeight;if(!w||!h)return;
+      if(w!==width||h!==height){width=w;height=h;renderer.setSize(w,h,false);}
+      const visible=currentPanes(),rects=generatedViewRects(w,h,latest.current.dual);
+      for(const p of panes){
+        const i=visible.indexOf(p);p.target.style.display=i<0?"none":"block";if(i<0)continue;
+        const rect=rects[i];p.rect=rect;p.target.style.left=rect.x+"px";p.target.style.top=h-rect.y-rect.height+"px";p.target.style.width=rect.width+"px";p.target.style.height=rect.height+"px";
+        p.target.style.borderLeft=latest.current.dual&&i===1&&w>=h?"1px solid #52636e":"none";p.target.style.borderTop=latest.current.dual&&i===1&&w<h?"1px solid #52636e":"none";
+        p.caption.style.display=latest.current.dual?"block":"none";p.controls.enableDamping=!latest.current.dual;p.camera.aspect=rect.width/rect.height;p.camera.updateProjectionMatrix();
+      }
+      dirty=true;
+    }
+    function fit(mode:"top"|"bottom"|"both"|"iso"){
+      if(mode==="top"||mode==="bottom"){primary=mode;active=mode;}
+      const split=mode==="both"||mode==="iso"&&latest.current.dual;
+      const targets=split?panes:[panes.find(p=>p.side===primary)!];
+      syncing=true;
+      for(const p of targets){
+        p.controls.target.copy(center);
+        const aspect=Math.min(1,(split&&width>=height?width/2:width)/Math.max(1,split&&width<height?height/2:height));
+        const distance=radius/Math.sin(p.camera.fov*Math.PI/360)/Math.max(.1,aspect)*1.12;
+        const sign=p.side==="top"?1:-1;
+        const dir=mode==="iso"?new THREE.Vector3(.33,sign,sign*.8).normalize():new THREE.Vector3(0,sign,sign*.001);
+        p.camera.position.copy(p.controls.target).addScaledVector(dir,distance);p.controls.update();
+      }
+      syncing=false;dirty=true;
+    }
+    const observer=new ResizeObserver(resize);observer.observe(el);resize();fit("both");fit("iso");
+    function applyPane(pane:Pane){
+      drawObjects.forEach((o,i)=>{o.visible=pane.visibility[i]??false;});
+      for(const p of panes)if(p.highlight)p.highlight.visible=p===pane;
+    }
     const refresh=()=>{
-      const s=latest.current;
-      const visible=applyModelVisibility(model,plan,s.filters,s.xray,s.components,s.face,s.appearance);
-      if(highlight){scene.remove(highlight);disposeGenerated(highlight);}
-      highlight=createGeneratedHighlight(plan,s.net,s.selection,visible,s.xray,s.components,s.completeRoute,s.face);scene.add(highlight);dirty=true;
+      const s=latest.current;resize();
+      for(const pane of currentPanes()){
+        const filters=s.dual?generatedPaneLayerIds(plan,s.filters,pane.side):s.filters;
+        const face=s.dual?pane.side:s.face;
+        const visible=applyModelVisibility(model,plan,filters,s.xray,s.components,face,s.appearance);
+        pane.visibility=drawObjects.map(o=>o.visible);
+        if(pane.highlight){scene.remove(pane.highlight);disposeGenerated(pane.highlight);}
+        const scope=s.dual?generatedPaneLayerIds(plan,generatedFaceLayerIds(plan,"all"),pane.side):undefined;
+        pane.highlight=createGeneratedHighlight(plan,s.net,s.selection,visible,s.xray,s.components,s.completeRoute,face,scope);scene.add(pane.highlight);
+      }
+      for(const p of panes)if(!currentPanes().includes(p)&&p.highlight){scene.remove(p.highlight);disposeGenerated(p.highlight);p.highlight=null;}
+      dirty=true;
     };
-    actions.current={view:fit,zoom:f=>{camera.position.sub(controls.target).multiplyScalar(f).add(controls.target);controls.update();dirty=true;},focus:sel=>{
+    actions.current={view:fit,zoom:f=>{
+      const pane=currentPanes().find(p=>p.side===active)??currentPanes()[0];
+      pane.camera.position.sub(pane.controls.target).multiplyScalar(f).add(pane.controls.target);pane.controls.update();syncFrom(pane);dirty=true;
+    },focus:sel=>{
       const item=plan.primitives.find(p=>p.kind===sel.kind&&p.index===sel.index);if(!item)return;
-      const target=new THREE.Vector3(...item.center),dir=camera.position.clone().sub(controls.target).normalize();
-      controls.target.copy(target);camera.position.copy(target).addScaledVector(dir,Math.max(radius*.08,Math.max(...item.size)*4));controls.update();dirty=true;
+      const pane=panes.find(p=>p.side===primary)??currentPanes()[0];
+      const target=new THREE.Vector3(...item.center),dir=pane.camera.position.clone().sub(pane.controls.target).normalize();
+      pane.controls.target.copy(target);pane.camera.position.copy(target).addScaledVector(dir,Math.max(radius*.08,Math.max(...item.size)*4));pane.controls.update();syncFrom(pane);dirty=true;
     },update:refresh};
-    const ray=new THREE.Raycaster(),pointer=new THREE.Vector2();let start=[0,0];
-    const down=(e:PointerEvent)=>{start=[e.clientX,e.clientY];};
-    const up=(e:PointerEvent)=>{
-      if(e.button!==0||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return;
-      const rect=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-rect.left)/rect.width*2-1,-(e.clientY-rect.top)/rect.height*2+1);ray.setFromCamera(pointer,camera);
-      ray.params.Line={threshold:Math.min(.15,radius*.003)};
-      chooseRef.current(pickGenerated(model,ray,highlight));
-    };
-    renderer.domElement.addEventListener("pointerdown",down);renderer.domElement.addEventListener("pointerup",up);
-    controls.addEventListener("change",()=>{dirty=true;});refresh();setReady(true);
-    const draw=()=>{if(stopped)return;frame=requestAnimationFrame(draw);if(controls.update()||dirty){renderer.render(scene,camera);dirty=false;}};draw();
-    return()=>{mounted.current=false;stopped=true;cancelAnimationFrame(frame);observer.disconnect();controls.dispose();renderer.domElement.removeEventListener("pointerdown",down);renderer.domElement.removeEventListener("pointerup",up);if(highlight)disposeGenerated(highlight);disposeGenerated(model.root);renderer.dispose();renderer.domElement.remove();modelRef.current=null;actions.current=null;};
+    refresh();setReady(true);
+    const draw=()=>{
+      if(stopped)return;frame=requestAnimationFrame(draw);
+      for(const p of currentPanes())if(p.controls.update())dirty=true;
+      if(!dirty)return;renderer.setScissorTest(true);
+      for(const pane of currentPanes()){
+        applyPane(pane);const r=pane.rect;renderer.setViewport(r.x,r.y,r.width,r.height);renderer.setScissor(r.x,r.y,r.width,r.height);renderer.render(scene,pane.camera);
+      }
+      renderer.setScissorTest(false);dirty=false;
+    };draw();
+    return()=>{mounted.current=false;stopped=true;cancelAnimationFrame(frame);observer.disconnect();for(const pane of panes){pane.cleanup();if(pane.highlight)disposeGenerated(pane.highlight);}disposeGenerated(model.root);renderer.dispose();renderer.domElement.remove();modelRef.current=null;actions.current=null;};
   },[plan]);
-  useEffect(()=>actions.current?.update(),[net,selection,xray,completeRoute,components,filters,face,appearance,ready]);
+  useEffect(()=>actions.current?.update(),[net,selection,xray,completeRoute,components,filters,face,dual,appearance,ready]);
   const chooseNetwork=(name:string)=>{setNet(name);setSelection(null);};
   const exportFile=async()=>{
     const model=modelRef.current;if(!model||exporting)return;setExporting(true);setExportNotice("");
@@ -129,16 +206,19 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
     <header className="flex flex-wrap items-center gap-2 border-b border-border bg-bg-elevated px-3 py-2">
       <Button variant="quiet" onClick={()=>onReturn(net,selection)}><ArrowLeft className="size-4"/>Boardview 2D</Button>
       <div className="min-w-0 flex-1"><h2 className="flex items-center gap-2 font-semibold"><Box className="size-5 text-cyan-300"/> PCB 3D generado</h2><p className="truncate text-xs text-muted">{board.name} · {board.format} · modelo aproximado</p></div>
+      <Button variant="quiet" onClick={onOpenBoard}><FolderOpen className="size-4"/>Abrir otra PCB</Button>
+      <Button variant="quiet" onClick={onLock}><LockKeyhole className="size-4"/>Bloquear 3D</Button>
       <Button variant="primary" disabled={!ready||exporting} onClick={()=>void exportFile()}><Download className="size-4"/>{exporting?"Generando GLB…":"Exportar GLB"}</Button>
       <Button variant={inspector?"primary":"quiet"} aria-pressed={inspector} onClick={()=>setInspector(v=>!v)}><PanelRight className="size-4"/>Inspector 3D</Button>
     </header>
     <div className="flex flex-wrap items-center gap-1 border-b border-border bg-bg-elevated p-2">
       <Button size="sm" variant={face==="top"?"primary":"quiet"} aria-pressed={face==="top"} disabled={!ready} onClick={()=>selectFace("top",true)}><ArrowUp className="size-4"/>Superior</Button>
       <Button size="sm" variant={face==="bottom"?"primary":"quiet"} aria-pressed={face==="bottom"} disabled={!ready} onClick={()=>selectFace("bottom",true)}><ArrowDown className="size-4"/>Inferior</Button>
+      <Button size="sm" variant={dual?"primary":"quiet"} aria-pressed={dual} disabled={!ready} onClick={()=>selectFace("exterior",true)}><Columns2 className="size-4"/>Ambas caras</Button>
       <Button size="sm" variant="quiet" disabled={!ready} onClick={()=>actions.current?.view("iso")}><RotateCcw className="size-4"/>Isométrica</Button>
       <Button size="sm" variant="quiet" aria-label="Acercar PCB 3D" disabled={!ready} onClick={()=>actions.current?.zoom(.75)}><ZoomIn className="size-4"/></Button>
       <Button size="sm" variant="quiet" aria-label="Alejar PCB 3D" disabled={!ready} onClick={()=>actions.current?.zoom(1.33)}><ZoomOut className="size-4"/></Button>
-      <Button size="sm" variant={appearance==="layers"?"primary":"quiet"} aria-pressed={appearance==="layers"} onClick={()=>setAppearance(v=>v==="mask"?"layers":"mask")}>{appearance==="mask"?"Máscara verde":"Colores por capa"}</Button>
+      <CopperAppearanceControl value={appearance} onChange={setAppearance}/>
       <Button size="sm" variant={xray?"primary":"quiet"} aria-pressed={xray} onClick={()=>setXray(v=>!v)}>Rayos X</Button>
       <Button size="sm" variant={completeRoute?"primary":"quiet"} aria-pressed={completeRoute} onClick={()=>setCompleteRoute(v=>!v)} title="Mostrar la red seleccionada incluso en capas ocultas, sin cambiar Rayos X"><Layers className="size-4"/>Red completa</Button>
       <Button size="sm" variant="quiet" aria-pressed={components} onClick={()=>setComponents(v=>!v)}><Eye className="size-4"/>{components?"Ocultar componentes":"Mostrar componentes"}</Button>
@@ -159,15 +239,15 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
           <option value="">Seleccionar red</option>{net&&!net.toLowerCase().includes(netQuery.toLowerCase())&&<option value={net}>{net}</option>}
           {networks.filter(n=>n.toLowerCase().includes(netQuery.toLowerCase())).map(n=><option key={n} value={n}>{n}</option>)}
         </select>
-        {net&&<div className="mt-2 rounded border border-blue-500/30 bg-blue-500/10 p-2"><p className="break-all font-mono text-xs text-blue-300">{net}</p><p className="text-xs text-muted">{routeStats.traces} tramos · {routeStats.pins} pads · {routeStats.vias} vías/puntos · {routeStats.zones} zonas</p><p className="text-xs text-muted">{represented} de {total} elementos registrados representados.</p>{routeStats.reference>0&&<p className="mt-1 text-xs text-amber-200">{routeStats.reference} tramos en planos de referencia (posición física sin confirmar).</p>}<p className="mt-1 text-xs text-blue-200">{completeRoute?"Selección azul global. Elige Superior o Inferior para aislar una cara.":"Selección limitada a las capas activas. Pulsa Red completa para mostrar toda la red."}</p><button className="mt-1 text-xs text-blue-300 underline" onClick={()=>chooseNetwork("")}>Limpiar selección</button></div>}
+        {net&&<div className="mt-2 rounded border border-blue-500/30 bg-blue-500/10 p-2"><p className="break-all font-mono text-xs text-blue-300">{net}</p><p className="text-xs text-muted">{routeStats.traces} tramos · {routeStats.pins} pads · {routeStats.vias} vías/puntos · {routeStats.zones} zonas</p><p className="text-xs text-muted">{represented} de {total} elementos registrados representados.</p>{routeStats.reference>0&&<p className="mt-1 text-xs text-amber-200">{routeStats.reference} tramos en planos de referencia (posición física sin confirmar).</p>}<p className="mt-1 text-xs text-blue-200">{completeRoute?"Selección azul global. Superior o Inferior aíslan una cara; Ambas caras distribuye la red.":"Selección limitada a las capas activas. Pulsa Red completa para mostrar toda la red."}</p><button className="mt-1 text-xs text-blue-300 underline" onClick={()=>chooseNetwork("")}>Limpiar selección</button></div>}
         {selection&&!net&&<p className="mt-2 text-xs text-blue-300">Elemento seleccionado {selection.index+1} · sin red identificada.</p>}
         <div className="mt-3 border-t border-border pt-3"><h3 className="flex items-center gap-1 font-semibold"><Layers className="size-4"/>Capas del archivo</h3>
-          <div className="mt-2 flex flex-wrap gap-1">{(["top","bottom","exterior","inner","all"] as const).map(mode=><Button key={mode} size="sm" variant="quiet" onClick={()=>selectFace(mode,mode==="top"||mode==="bottom")}>{({top:"Frontal",bottom:"Trasera",exterior:"Ambas caras",inner:"Internas",all:"Todas"})[mode]}</Button>)}</div>
+          <div className="mt-2 flex flex-wrap gap-1">{(["top","bottom","exterior","inner","all"] as const).map(mode=><Button key={mode} size="sm" variant="quiet" onClick={()=>selectFace(mode,mode==="top"||mode==="bottom"||mode==="exterior")}>{({top:"Frontal",bottom:"Trasera",exterior:"Ambas caras",inner:"Internas",all:"Todas"})[mode]}</Button>)}</div>
           <div className="mt-2 grid grid-cols-2 gap-1">{plan.layers.map(l=><button key={l.id} aria-pressed={filters.has(l.id)} className={"flex min-w-0 items-center gap-1 rounded border px-2 py-1 text-left text-xs "+(filters.has(l.id)?"border-border bg-bg":"border-transparent opacity-50")} onClick={()=>setFilters(prev=>{const next=new Set(prev);if(next.has(l.id))next.delete(l.id);else next.add(l.id);return next;})}><span className="size-2.5 shrink-0 rounded-full" style={{background:copperColor(l.role,appearance)}}/><span className="truncate" title={l.label}>{l.label}</span></button>)}</div>
-          <p className="mt-2 flex items-center gap-1 text-xs text-muted"><span className="size-2.5 rounded-full" style={{background:TRACE_SELECTED_FILL}}/>Azul: red seleccionada.</p>{plan.layers.some(l=>l.role==="unknown")&&<p className="mt-1 text-xs text-amber-200">Ref.: ubicación por cara del dibujo, no profundidad física confirmada. Activa Rayos X para ver capas internas.</p>}
+          <p className="mt-2 flex items-center gap-1 text-xs text-muted"><span className="size-2.5 rounded-full" style={{background:TRACE_SELECTED_FILL}}/>Azul: red seleccionada.</p><p className="mt-1 text-xs text-muted">Rayos X permite ver capas internas desde ambas caras. Las capas no confirmadas conservan su referencia.</p>{plan.layers.some(l=>l.role==="unknown")&&<p className="mt-1 text-xs text-amber-200">Ref.: ubicación por cara del dibujo, no profundidad física confirmada. Activa Rayos X para ver capas internas en Superior, Inferior o Ambas caras.</p>}
         </div>
         <div className="mt-3 border-t border-border pt-3"><h3 className="font-semibold">Componentes</h3><input aria-label="Buscar componente generado" className="mt-2 w-full rounded border border-border bg-bg p-2 text-sm" placeholder="Referencia" value={refQuery} onChange={e=>setRefQuery(e.target.value)}/>
-          <div className="mt-1 flex max-h-28 flex-wrap gap-1 overflow-auto">{board.parts.map((p,i)=>({p,i})).filter(({p})=>p.name.toLowerCase().includes(refQuery.toLowerCase())).slice(0,100).map(({p,i})=><button key={i} className={"rounded border px-2 py-1 text-xs "+(selectedPart===i?"border-blue-400 text-blue-300":"border-border")} onClick={()=>{const sel={kind:"part" as const,index:i};choose({selection:sel,net:""});if(p.side!=="both"&&face!==p.side){selectFace(p.side,true);}actions.current?.focus(sel);}}>{p.name}</button>)}</div>
+          <div className="mt-1 flex max-h-28 flex-wrap gap-1 overflow-auto">{board.parts.map((p,i)=>({p,i})).filter(({p})=>p.name.toLowerCase().includes(refQuery.toLowerCase())).slice(0,100).map(({p,i})=><button key={i} className={"rounded border px-2 py-1 text-xs "+(selectedPart===i?"border-blue-400 text-blue-300":"border-border")} onClick={()=>{const sel={kind:"part" as const,index:i};choose({selection:sel,net:""});if(!dual&&p.side!=="both"&&face!==p.side){selectFace(p.side,true);}actions.current?.focus(sel);}}>{p.name}</button>)}</div>
           {currentPart&&<div className="mt-2 rounded border border-border p-2"><p className="text-sm font-semibold">{currentPart.name}</p><p className="text-xs text-muted">{currentPart.device||"Huella"} · cuerpo aproximado</p><div className="mt-1 max-h-44 overflow-auto">{(pinsByPart.get(selectedPart)??[]).map(i=><button key={i} className="flex w-full gap-2 border-t border-border px-1 py-1 text-left text-xs hover:bg-bg-subtle" onClick={()=>choose({selection:{kind:"pin",index:i},net:board.pins[i].net})}><span className="shrink-0 font-mono">{board.pins[i].name||"—"}</span><span className="break-all">{board.pins[i].net||"sin red"}</span></button>)}</div></div>}
         </div>
         <details className="mt-3 border-t border-border pt-3 text-xs" open><summary className="cursor-pointer font-semibold text-amber-200">Precisión y cobertura</summary>

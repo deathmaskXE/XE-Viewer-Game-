@@ -260,8 +260,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
         else ctx.lineTo(p.x, p.y);
       });
       ctx.closePath();
-      ctx.fillStyle = PAL.fill;
-      ctx.fill();
+      if(appearanceRef.current!=="boardview"){ctx.fillStyle = PAL.fill;ctx.fill();}
     }
 
     drawOverlays(false);
@@ -272,7 +271,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       const role=segmentRole(live,zone,assignmentRef.current);
       const hot=false;
       ctx.save();ctx.beginPath();zone.points.forEach((pt,i)=>{const p=project(pt.x,pt.y);if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);});
-      ctx.closePath();ctx.fillStyle=copperColor(role,appearanceRef.current);ctx.globalAlpha=hot ? .32 : .13;ctx.fill("evenodd");
+      ctx.closePath();ctx.fillStyle=copperColor(role,appearanceRef.current);ctx.globalAlpha=hot ? .32 : .13;if(appearanceRef.current!=="boardview")ctx.fill("evenodd");
       if(hot){ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.globalAlpha=1;ctx.lineWidth=1.5+2*TRACE_OUTLINE_PX;ctx.stroke();}
       ctx.strokeStyle=copperColor(role,appearanceRef.current);ctx.globalAlpha=hot ? 1 : .4;ctx.lineWidth=hot?1.5:.7;ctx.stroke();ctx.restore();
     }
@@ -333,18 +332,19 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       if(p.x+bw+bh<0||p.y+bw+bh<0||p.x-bw-bh>w||p.y-bw-bh>h)return;
       const selected=index===current.selectedPart;
       ctx.save();ctx.translate(p.x,p.y);ctx.rotate(theta);
-      ctx.fillStyle="rgba(5,20,12,.42)";ctx.fillRect(-bw/2+.8,-bh/2+.9,bw,bh);
-      ctx.fillStyle=visual.style.color;ctx.strokeStyle=selected?"#006bff":"#17211c";ctx.lineWidth=selected?1.8:.6;
-      ctx.fillRect(-bw/2,-bh/2,bw,bh);ctx.strokeRect(-bw/2,-bh/2,bw,bh);
+      const transparent=appearanceRef.current==="boardview";
+      if(!transparent){ctx.fillStyle="rgba(5,20,12,.42)";ctx.fillRect(-bw/2+.8,-bh/2+.9,bw,bh);}
+      ctx.fillStyle=visual.style.color;ctx.strokeStyle=selected?"#006bff":transparent?"#b8c8c6":"#17211c";ctx.lineWidth=selected?1.8:transparent?1:.6;
+      if(!transparent)ctx.fillRect(-bw/2,-bh/2,bw,bh);ctx.strokeRect(-bw/2,-bh/2,bw,bh);
       if(visual.style.endCaps){
         const end=Math.min(bw*.23,Math.max(.7,bh*.42));
         const silver=ctx.createLinearGradient(0,-bh/2,0,bh/2);silver.addColorStop(0,"#e3e8e7");silver.addColorStop(.5,"#aebbb9");silver.addColorStop(1,"#c9d0cf");
-        ctx.fillStyle=silver;ctx.fillRect(-bw/2,-bh/2,end,bh);ctx.fillRect(bw/2-end,-bh/2,end,bh);
+        if(transparent){ctx.strokeRect(-bw/2,-bh/2,end,bh);ctx.strokeRect(bw/2-end,-bh/2,end,bh);}else{ctx.fillStyle=silver;ctx.fillRect(-bw/2,-bh/2,end,bh);ctx.fillRect(bw/2-end,-bh/2,end,bh);}
       }
       ctx.restore();
       if(bw>=18&&bh>=7){
         ctx.font=`500 ${Math.max(7,Math.min(11,bw/Math.max(3,part.name.length*.59)))}px "IBM Plex Sans", sans-serif`;
-        ctx.fillStyle=visual.style.kind==="capacitor"||visual.style.metal?"#19211d":"#f1f0dd";ctx.textAlign="center";ctx.textBaseline="middle";
+        ctx.fillStyle=transparent?"#cddad6":visual.style.kind==="capacitor"||visual.style.metal?"#19211d":"#f1f0dd";ctx.textAlign="center";ctx.textBaseline="middle";
         ctx.fillText(part.name,p.x,p.y,Math.max(5,bw*.94));
       }
     });
@@ -363,10 +363,10 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       ctx.globalAlpha = 1;
       ctx.save();
       ctx.shadowColor = "transparent"; ctx.shadowBlur = 0;
-      ctx.strokeStyle = hot ? "#e11919" : "#1a2417";
+      ctx.strokeStyle = appearanceRef.current==="boardview"?"#c5aa70":hot ? "#e11919" : "#1a2417";
       ctx.lineWidth = hot ? 1.8 : 0.85;
       ctx.strokeRect(p.x-pw/2,p.y-ph/2,pw,ph);
-      ctx.shadowBlur=0;ctx.fillStyle="#c5aa70";ctx.fillRect(p.x-pw/2,p.y-ph/2,pw,ph);
+      ctx.shadowBlur=0;if(appearanceRef.current!=="boardview"){ctx.fillStyle="#c5aa70";ctx.fillRect(p.x-pw/2,p.y-ph/2,pw,ph);}
       ctx.restore();
       // Larger identifying rings for the two joystick potentiometers.
       const owner = live.parts[pin.part]?.name?.toUpperCase();
@@ -400,9 +400,9 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     if(layerRef.current.vias)live.nails.forEach(nail=>{
       if(!acceptsSide(nail.side,current.side))return;
       const p=project(nail.x,nail.y),r=Math.max(1.5,(nail.diameter??.24*current.unitsPerMm)*cam.current.zoom/2);
-      ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);ctx.fillStyle="#bdab77";ctx.fill();
-      ctx.strokeStyle="#586349";ctx.lineWidth=.8;ctx.stroke();
-      if(nail.layers?.length===2){ctx.beginPath();ctx.arc(p.x,p.y,r*.43,0,Math.PI*2);ctx.fillStyle="#132d21";ctx.fill();}
+      ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);if(appearanceRef.current!=="boardview"){ctx.fillStyle="#bdab77";ctx.fill();}
+      ctx.strokeStyle=appearanceRef.current==="boardview"?"#bdab77":"#586349";ctx.lineWidth=.8;ctx.stroke();
+      if(nail.layers?.length===2&&appearanceRef.current!=="boardview"){ctx.beginPath();ctx.arc(p.x,p.y,r*.43,0,Math.PI*2);ctx.fillStyle="#132d21";ctx.fill();}
     });
 
     if (layerRef.current.outline && live.outlineSegments?.length) {

@@ -27,6 +27,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CopperAppearanceControl } from "@/components/bench/CopperAppearanceControl";
 import { NexusViewer } from "@/components/bench/NexusViewer";
 import { DiagramPane } from "@/components/bench/DiagramPane";
 import { FolderGallery } from "@/components/bench/FolderGallery";
@@ -462,13 +463,14 @@ export function Bench() {
       <div className="xe-brand-banner xe-brand-compact">
         <h1 className="xe-neon-title">XE VIEWER</h1>
         <div className="xe-brand-tabs" role="tablist" aria-label="Elegir visor">
-          <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "xe"||viewer==="generated"} variant={viewer === "xe"||viewer==="generated" ? "primary" : "ghost"} onClick={() => setViewer("xe")}>XE VIEWER</Button>
+          <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "xe"} variant={viewer === "xe" ? "primary" : "ghost"} onClick={() => setViewer("xe")}>XE VIEWER</Button>
           <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "nexus"} variant={viewer === "nexus" ? "primary" : "ghost"} onClick={() => { setNexusOpened(true); setViewer("nexus"); }}>NEXUS</Button>
           <Button className="xe-viewer-tab" role="tab" aria-selected={viewer === "3d"} variant={viewer === "3d" ? "primary" : "ghost"} onClick={() => setViewer("3d")}>XE PCB 3D</Button>
+          <Button className="xe-viewer-tab" role="tab" aria-selected={viewer==="generated"} variant={viewer==="generated"?"primary":"ghost"} onClick={()=>{openFiles(false);openParts(false);setViewer("generated");}}>CONVERTIR A 3D</Button>
         </div>
       </div>
       {viewer === "3d" ? <Suspense fallback={<div className="p-4 text-muted">Preparando visor 3D…</div>}><Pcb3D onBoard={openPcb1914} onGeneratedGlb={openGeneratedGlb} /></Suspense> : null}
-      {viewer==="generated"&&board?<Suspense fallback={<div className="p-4 text-muted">Preparando generador PCB 3D…</div>}><GeneratedPcb3D key={project?.id} board={board} assignments={layerAssignments} unitsPerMm={project?.unitsPerMm??board.unitsPerMm} initialNet={selectedNet??""} initialSelection={generatedSelection} onSelectionChange={applyGeneratedSelection} onReturn={(net,selection)=>{applyGeneratedSelection(net,selection);if(diagramOpen)closeDocument();setViewer("xe");}}/></Suspense>:null}
+      {viewer==="generated"?<Suspense fallback={<div className="p-4 text-muted">Preparando generador PCB 3D…</div>}><GeneratedPcb3D projectId={project?.id??null} board={board??null} onOpenBoard={async file=>{await importViewerFiles([file]);}} importing={importing} notice={notice??""} assignments={layerAssignments} unitsPerMm={project?.unitsPerMm??board?.unitsPerMm??39.37} initialNet={selectedNet??""} initialSelection={generatedSelection} onSelectionChange={applyGeneratedSelection} onReturn={(net,selection)=>{applyGeneratedSelection(net,selection);if(diagramOpen)closeDocument();setViewer("xe");}}/></Suspense>:null}
       {nexusOpened ? <div className={viewer === "nexus" ? "flex min-h-0 flex-1 flex-col" : "hidden"}><NexusViewer /></div> : null}
       <div className={viewer === "xe" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
       <header className="xe-header flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
@@ -538,10 +540,9 @@ export function Bench() {
           </div>
         </details>
         {showBoardTools ? <>
-        {board&&<Button variant="primary" disabled={importing} onClick={()=>{openFiles(false);openParts(false);setViewer("generated");}}><Box className="size-4"/>Generar PCB 3D</Button>}
         <Button variant="quiet" disabled={importing} onClick={() => {beforeImportIds.current=project?.diagrams.map(d=>d.id)??[];compareRef.current?.click();}}>Comparar diagrama</Button>
         {board && rearOpen ? <Button variant={syncLayers ? "primary" : "quiet"} aria-pressed={syncLayers} onClick={() => { if (!syncLayers && board) { const values={...frontLayers};setFrontLayers(values);setRearLayers(values); } setSyncLayers(!syncLayers); }}>{syncLayers ? "🔗 Capas sincronizadas" : "🔓 Capas independientes"}</Button> : null}
-        <Button size="sm" variant={appearance==="layers"?"primary":"quiet"} aria-pressed={appearance==="layers"} onClick={()=>setAppearance(v=>v==="mask"?"layers":"mask")}>{appearance==="mask"?"Máscara verde":"Colores por capa"}</Button>
+        <CopperAppearanceControl value={appearance} onChange={setAppearance}/>
         <Button variant={rearOpen ? "primary" : "quiet"} aria-pressed={rearOpen} onClick={() => setSide(rearOpen ? "top" : "both")}>Dos caras</Button>
         <div className="flex rounded-panel border border-border p-1">
           {(

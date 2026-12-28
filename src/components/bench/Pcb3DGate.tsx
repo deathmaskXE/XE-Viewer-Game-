@@ -3,6 +3,7 @@ import { useState } from "react";
 import { LockKeyhole } from "lucide-react";
 import Pcb3D,{type Pcb1914} from "./Pcb3D";
 import { Button } from "@/components/ui/button";
+import {XE_3D_ACCESS_PASSWORD} from "@/lib/board/access3d";
 import { plainAsset } from "@/lib/board/protected3d";
 
 export default function Pcb3DGate({onBoard,onGeneratedGlb}:{onGeneratedGlb?:(file:File)=>Promise<boolean>;onBoard:(entry:Pcb1914,reference:string,net:string,selection?:SurfaceSelection|null)=>Promise<void>}){
@@ -17,7 +18,7 @@ export default function Pcb3DGate({onBoard,onGeneratedGlb}:{onGeneratedGlb?:(fil
       <p className="mt-3 text-sm leading-relaxed text-fg">Solo los usuarios con el pack comprado pueden acceder al visor 3D del control Xbox Series 1914.</p>
       <form className="mt-4 space-y-3" onSubmit={e=>{
         e.preventDefault();
-        if(password==="xe2027"){setUnlocked(true);setPassword("");setError("");}
+        if(password===XE_3D_ACCESS_PASSWORD){setUnlocked(true);setPassword("");setError("");}
         else setError("Contraseña incorrecta.");
       }}>
         <label htmlFor="xe3d-password" className="block text-sm text-muted">Contraseña de acceso</label>

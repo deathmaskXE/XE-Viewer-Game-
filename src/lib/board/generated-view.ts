@@ -1,0 +1,33 @@
+import {generatedFaceLayerIds,type GeneratedFace,type GeneratedPlan} from "./generated-pcb.ts";
+import type {Side} from "./types.ts";
+
+/** The X-ray switch controls penetration; layer filters control which
+ * recorded geometry is eligible. Include confirmed internal layers on
+ * both exterior presets, so X-ray works from either side independently. */
+export function generatedViewLayerIds(plan:GeneratedPlan,mode:GeneratedFace):Set<string>{
+  const ids=generatedFaceLayerIds(plan,mode);
+  if(mode==="top"||mode==="bottom"||mode==="exterior"){
+    for(const id of generatedFaceLayerIds(plan,"inner"))ids.add(id);
+  }
+  return ids;
+}
+
+/** Two-camera mode displays the same board and net on each physical side.
+ * Internal and unassigned layers stay selectable in both panels. */
+export function generatedPaneLayerIds(plan:GeneratedPlan,filters:Set<string>,face:Exclude<Side,"both">):Set<string>{
+  const opposite=generatedFaceLayerIds(plan,face==="top"?"bottom":"top");
+  return new Set([...filters].filter(id=>!opposite.has(id)));
+}
+
+export type ViewRect={x:number;y:number;width:number;height:number};
+export function generatedViewRects(width:number,height:number,both:boolean):ViewRect[]{
+  const w=Math.max(1,Math.round(width)),h=Math.max(1,Math.round(height));
+  if(!both)return [{x:0,y:0,width:w,height:h}];
+  // Keep both boards useful in tall/mobile windows.
+  if(w<h){
+    const top=Math.max(1,Math.floor(h/2));
+    return [{x:0,y:h-top,width:w,height:top},{x:0,y:0,width:w,height:Math.max(1,h-top)}];
+  }
+  const left=Math.max(1,Math.floor(w/2));
+  return [{x:0,y:0,width:left,height:h},{x:left,y:0,width:Math.max(1,w-left),height:h}];
+}
