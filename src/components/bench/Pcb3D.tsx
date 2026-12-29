@@ -74,9 +74,9 @@ export default function Pcb3D({onBoard,resolveAsset,onLock,onGeneratedGlb}: {onG
   const [net,setNet]=useState("");
   const [activeCopper,setActiveCopper]=useState<SurfaceSelection|null>(null);
   const [netQuery,setNetQuery]=useState("");
-  const [xray,setXray]=useState(true);
+  const [xray,setXray]=useState(false);
   const [illuminate,setIlluminate]=useState(true),[flow,setFlow]=useState(false);
-  const [layerFilters,setLayerFilters]=useState<Set<string>>(new Set(["F.Cu","B.Cu","In1.Cu","In2.Cu"]));
+  const [layerFilters,setLayerFilters]=useState<Set<string>>(new Set(["F.Cu","B.Cu"]));
   const [skinReady,setSkinReady]=useState(false);
   const boardRef=useRef(board);boardRef.current=board;
   const alignedRef=useRef(false);
@@ -96,11 +96,11 @@ export default function Pcb3D({onBoard,resolveAsset,onLock,onGeneratedGlb}: {onG
   },[entry,local]);
   useEffect(()=>{
     const el=host.current;if(!el)return;
-    setLoading(true);setError("");setRefs([]);setSelected("");setShowComponents(true);setQuery("");setStatus("");setNet("");setActiveCopper(null);setNetQuery("");setSkinReady(false);alignedRef.current=false;setAligned(false);setLayerFilters(new Set(["F.Cu","B.Cu","In1.Cu","In2.Cu"]));
+    setLoading(true);setError("");setRefs([]);setSelected("");setShowComponents(true);setQuery("");setStatus("");setNet("");setActiveCopper(null);setNetQuery("");setSkinReady(false);alignedRef.current=false;setAligned(false);setLayerFilters(new Set(["F.Cu","B.Cu"]));setXray(false);
     let renderer:THREE.WebGLRenderer;
     try { renderer=new THREE.WebGLRenderer({antialias:true,alpha:false}); } catch {setLoading(false);setError("WebGL no está disponible. Activa la aceleración gráfica del navegador.");return;}
     renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));renderer.setClearColor(0x101820);renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=.82;
-    renderer.domElement.style.cssText="width:100%;height:100%;display:block;touch-action:none";
+    renderer.domElement.style.cssText="width:100%;height:100%;display:block;touch-action:none;cursor:crosshair";
     renderer.domElement.setAttribute("aria-label","Modelo 3D PCB interactivo");
     el.appendChild(renderer.domElement);
     const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(42,1,.001,1000);
@@ -232,7 +232,7 @@ export default function Pcb3D({onBoard,resolveAsset,onLock,onGeneratedGlb}: {onG
           <Button size="sm" variant="quiet" aria-label="Acercar" disabled={loading||!!error} onClick={()=>actions.current?.zoom(.75)}><ZoomIn className="size-4"/></Button>
           <Button size="sm" variant="quiet" aria-label="Alejar" disabled={loading||!!error} onClick={()=>actions.current?.zoom(1.33)}><ZoomOut className="size-4"/></Button>
           <Button size="sm" variant="quiet" disabled={loading||!refs.length} aria-pressed={showComponents} onClick={()=>{actions.current?.components(!showComponents);setShowComponents(!showComponents);}}>{showComponents?"Ocultar componentes":"Mostrar componentes"}</Button>
-          {!local&&<Button size="sm" variant={xray?"primary":"quiet"} disabled={!diagnostic} aria-pressed={xray} onClick={()=>setXray(v=>!v)}>Rayos X</Button>}
+          {!local&&<Button size="sm" variant={xray?"primary":"quiet"} disabled={!diagnostic} aria-pressed={xray} onClick={()=>{const next=!xray;setXray(next);setLayerFilters(next?new Set(board?.copperStack??["F.Cu","B.Cu"]):new Set(["F.Cu","B.Cu"]));}}>Rayos X</Button>}
           {!local&&<><Button size="sm" variant={illuminate?"primary":"quiet"} disabled={!diagnostic} aria-pressed={illuminate} onClick={()=>setIlluminate(v=>!v)}>Red azul</Button><Button size="sm" variant={flow?"primary":"quiet"} disabled={!diagnostic} aria-pressed={flow} onClick={()=>setFlow(v=>!v)}>Signal Flow</Button></>}
           <Button size="sm" variant="quiet" aria-label="Pantalla completa" onClick={()=>{if(document.fullscreenElement)void document.exitFullscreen();else void host.current?.parentElement?.requestFullscreen();}}><Maximize2 className="size-4"/></Button>
         </div>

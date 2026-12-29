@@ -6,7 +6,7 @@ import {Button} from "@/components/ui/button";
 import {DiagnosticControls,PointRouteStatus,SmartNetInspector} from "./DiagnosticControls";
 import {buildFlowSpans,findPointRoute,type CopperPoint} from "@/lib/board/diagnostic-route";
 import {CopperAppearanceControl} from "./CopperAppearanceControl";
-import {generatedViewLayerIds,generatedPaneLayerIds,generatedViewRects,opaqueFaceLayerIds,type ViewRect} from "@/lib/board/generated-view";
+import {generatedViewLayerIds,generatedOpeningLayerIds,generatedXrayLayerIds,generatedPaneLayerIds,generatedViewRects,opaqueFaceLayerIds,type ViewRect} from "@/lib/board/generated-view";
 import type {Board,Side} from "@/lib/board/types";
 import {generatePcbPlan,generatedFaceLayerIds,type GeneratedFace,type GeneratedPlan,type GeneratedSelection} from "@/lib/board/generated-pcb";
 import {copperColor,TRACE_SELECTED_FILL,segmentRole,layerRole,type CopperAppearance,type LayerAssignments} from "@/lib/board/layers";
@@ -30,7 +30,7 @@ export default function GeneratedPcb3D(props:Props){
 
 function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initialSelection,onReturn,onSelectionChange,onOpenBoard,onLock}:Props&{plan:GeneratedPlan}){
   const [net,setNet]=useState(initialNet),[selection,setSelection]=useState<GeneratedSelection|null>(initialSelection);
-  const [xray,setXray]=useState(true),[completeRoute,setCompleteRoute]=useState(true),[components,setComponents]=useState(true),[filters,setFilters]=useState(()=>generatedViewLayerIds(plan,"top"));
+  const [xray,setXray]=useState(false),[completeRoute,setCompleteRoute]=useState(true),[components,setComponents]=useState(true),[filters,setFilters]=useState(()=>generatedOpeningLayerIds(plan));
   const [face,setFace]=useState<Side>("top"),[dual,setDual]=useState(false),[appearance,setAppearance]=useState<CopperAppearance>("mask");
   const [clean,setClean]=useState(false),[illuminate,setIlluminate]=useState(true),[flow,setFlow]=useState(true),[pathMode,setPathMode]=useState(false);
   const [origin,setOrigin]=useState<CopperPoint|null>(null),[dest,setDest]=useState<CopperPoint|null>(null);
@@ -38,7 +38,9 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
   const flowSpans=useMemo(()=>pathMode&&pointRoute?pointRoute.spans:buildFlowSpans(board,net,selection&&["trace","pin","nail"].includes(selection.kind)?selection as CopperPoint:null,assignments),[board,net,selection,assignments,pathMode,pointRoute]);
   const routeFilter=useMemo(()=>pathMode&&pointRoute?{segments:new Set(pointRoute.segments),vias:new Set(pointRoute.vias),points:[origin!,dest!]}:undefined,[pathMode,pointRoute,origin,dest]);
   const selectFace=(mode:GeneratedFace,orient=false)=>{
-    setFilters(generatedViewLayerIds(plan,mode));
+    const explicitInner=mode==="inner"||mode==="all";
+    if(explicitInner)setXray(true);
+    setFilters(explicitInner?generatedViewLayerIds(plan,mode,true):xray?generatedViewLayerIds(plan,mode,true):generatedOpeningLayerIds(plan));
     if(mode==="top"||mode==="bottom")setDual(false);
     else if(mode==="exterior")setDual(true);
     setCompleteRoute(mode==="all");
@@ -97,7 +99,7 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
     };
     for(const side of ["top","bottom"] as const){
       const camera=new THREE.PerspectiveCamera(40,1,.01,10000);
-      const target=document.createElement("div");target.style.cssText="position:absolute;touch-action:none;outline:none;cursor:grab";target.tabIndex=0;target.setAttribute("role","application");target.setAttribute("aria-label",side==="top"?"Vista superior PCB 3D":"Vista inferior PCB 3D");
+      const target=document.createElement("div");target.style.cssText="position:absolute;touch-action:none;outline:none;cursor:crosshair";target.tabIndex=0;target.setAttribute("role","application");target.setAttribute("aria-label",side==="top"?"Vista superior PCB 3D":"Vista inferior PCB 3D");
       const caption=document.createElement("span");caption.textContent=side==="top"?"SUPERIOR":"INFERIOR";caption.style.cssText="pointer-events:none;position:absolute;top:10px;left:10px;border:1px solid #47606c;background:#14232ddd;color:#dcebe7;border-radius:5px;font-size:11px;font-weight:600;padding:5px 8px";target.appendChild(caption);el.appendChild(target);
       const controls=new OrbitControls(camera,target);controls.enableDamping=true;controls.dampingFactor=.10;
       controls.minDistance=radius*.008;controls.maxDistance=radius*36;
@@ -160,13 +162,13 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
       renderer.setClearColor(style==="technical"?0xdce5e6:0x111b25);
       for(const pane of currentPanes()){
         const face=pane.side;
-        const selectedFilters=s.clean?generatedViewLayerIds(plan,face):s.filters;
+        const selectedFilters=s.clean?generatedOpeningLayerIds(plan):s.filters;
         const filters=generatedPaneLayerIds(plan,selectedFilters,face);
         const visible=applyModelVisibility(model,plan,filters,xr,s.clean||s.components,face,style);
         pane.visibility=drawObjects.map(o=>o.visible);
         if(pane.highlight){scene.remove(pane.highlight);disposeGenerated(pane.highlight);pane.highlight=null;}
         if(pane.flow){scene.remove(pane.flow.root);disposeGenerated(pane.flow.root);pane.flow=null;}
-        const all=generatedPaneLayerIds(plan,generatedFaceLayerIds(plan,"all"),face),scope=xr?all:opaqueFaceLayerIds(plan,all,face);
+        const all=generatedPaneLayerIds(plan,generatedFaceLayerIds(plan,"all"),face),scope=xr?all:opaqueFaceLayerIds(plan,new Set([...generatedOpeningLayerIds(plan),...selectedFilters]),face);
         if(s.illuminate&&!s.clean){pane.highlight=createGeneratedHighlight(plan,s.net,s.selection,visible,xr,s.components,s.completeRoute,face,scope,s.routeFilter);scene.add(pane.highlight);}
         if(s.flow&&!s.clean&&s.flowSpans.length){
           pane.flow=createGeneratedFlow(plan,s.flowSpans,s.completeRoute?scope:visible,face,xr);scene.add(pane.flow.root);
@@ -240,7 +242,7 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
       <Button size="sm" variant="quiet" aria-label="Alejar PCB 3D" disabled={!ready} onClick={()=>actions.current?.zoom(1.33)}><ZoomOut className="size-4"/></Button>
       <CopperAppearanceControl value={clean?"technical":appearance} onChange={v=>{setClean(false);setAppearance(v);}}/>
       <DiagnosticControls clean={clean} onClean={()=>setClean(v=>!v)} highlight={illuminate} onHighlight={()=>setIlluminate(v=>!v)} flow={flow} onFlow={()=>setFlow(v=>!v)} pathMode={pathMode} onPathMode={()=>{setPathMode(v=>!v);setOrigin(null);setDest(null);}}/>
-      <Button size="sm" variant={xray&&!clean?"primary":"quiet"} aria-pressed={xray&&!clean} disabled={clean} onClick={()=>setXray(v=>!v)}>Rayos X</Button>
+      <Button size="sm" variant={xray&&!clean?"primary":"quiet"} aria-pressed={xray&&!clean} disabled={clean} onClick={()=>{const next=!xray;setXray(next);setFilters(prev=>generatedXrayLayerIds(plan,prev,next));}}>Rayos X</Button>
       <Button size="sm" variant={completeRoute&&!clean?"primary":"quiet"} aria-pressed={completeRoute&&!clean} disabled={clean} onClick={()=>setCompleteRoute(v=>!v)} title="Mostrar la red seleccionada incluso en capas ocultas, sin cambiar Rayos X"><Layers className="size-4"/>Red completa</Button>
       <Button size="sm" variant="quiet" aria-pressed={components} onClick={()=>setComponents(v=>!v)}><Eye className="size-4"/>{components?"Ocultar componentes":"Mostrar componentes"}</Button>
       <Button size="sm" variant="quiet" aria-label="Pantalla completa PCB 3D" onClick={()=>{if(document.fullscreenElement)void document.exitFullscreen();else void host.current?.parentElement?.requestFullscreen();}}><Maximize2 className="size-4"/></Button>
@@ -267,7 +269,7 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
         <div className="mt-3 border-t border-border pt-3"><h3 className="flex items-center gap-1 font-semibold"><Layers className="size-4"/>Capas del archivo</h3>
           <div className="mt-2 flex flex-wrap gap-1">{(["top","bottom","exterior","inner","all"] as const).map(mode=><Button key={mode} size="sm" variant="quiet" onClick={()=>selectFace(mode,mode==="top"||mode==="bottom"||mode==="exterior")}>{({top:"Frontal",bottom:"Trasera",exterior:"Ambas caras",inner:"Internas",all:"Todas"})[mode]}</Button>)}</div>
           <div className="mt-2 grid grid-cols-2 gap-1">{plan.layers.map(l=><button key={l.id} aria-pressed={filters.has(l.id)} className={"flex min-w-0 items-center gap-1 rounded border px-2 py-1 text-left text-xs "+(filters.has(l.id)?"border-border bg-bg":"border-transparent opacity-50")} onClick={()=>setFilters(prev=>{const next=new Set(prev);if(next.has(l.id))next.delete(l.id);else next.add(l.id);return next;})}><span className="size-2.5 shrink-0 rounded-full" style={{background:copperColor(l.role,appearance)}}/><span className="truncate" title={l.label}>{l.label}</span></button>)}</div>
-          <p className="mt-2 flex items-center gap-1 text-xs text-muted"><span className="size-2.5 rounded-full" style={{background:TRACE_SELECTED_FILL}}/>Azul: red seleccionada.</p><p className="mt-1 text-xs text-muted">Rayos X permite ver capas internas desde ambas caras. Las capas no confirmadas conservan su referencia.</p>{plan.layers.some(l=>l.role==="unknown")&&<p className="mt-1 text-xs text-amber-200">Ref.: ubicación por cara del dibujo, no profundidad física confirmada. Activa Rayos X para ver capas internas en Superior, Inferior o Ambas caras.</p>}
+          <p className="mt-2 flex items-center gap-1 text-xs text-muted"><span className="size-2.5 rounded-full" style={{background:TRACE_SELECTED_FILL}}/>Azul: red seleccionada.</p><p className="mt-1 text-xs text-muted">Al abrir: frontal y trasera, sin capas internas. Activa Rayos X para ver el interior desde ambas caras. Las capas sin confirmar se activan manualmente. Las capas no confirmadas conservan su referencia.</p>{plan.layers.some(l=>l.role==="unknown")&&<p className="mt-1 text-xs text-amber-200">Ref.: ubicación por cara del dibujo, no profundidad física confirmada. Activa Rayos X para ver capas internas en Superior, Inferior o Ambas caras.</p>}
         </div>
         <div className="mt-3 border-t border-border pt-3"><h3 className="font-semibold">Componentes</h3><input aria-label="Buscar componente generado" className="mt-2 w-full rounded border border-border bg-bg p-2 text-sm" placeholder="Referencia" value={refQuery} onChange={e=>setRefQuery(e.target.value)}/>
           <div className="mt-1 flex max-h-28 flex-wrap gap-1 overflow-auto">{board.parts.map((p,i)=>({p,i})).filter(({p})=>p.name.toLowerCase().includes(refQuery.toLowerCase())).slice(0,100).map(({p,i})=><button key={i} className={"rounded border px-2 py-1 text-xs "+(selectedPart===i?"border-blue-400 text-blue-300":"border-border")} onClick={()=>{const sel={kind:"part" as const,index:i};choose({selection:sel,net:""});if(!dual&&p.side!=="both"&&face!==p.side){selectFace(p.side,true);}actions.current?.focus(sel);}}>{p.name}</button>)}</div>

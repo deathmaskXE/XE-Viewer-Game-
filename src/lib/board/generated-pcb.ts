@@ -1,4 +1,5 @@
-import {isCopperPad,padLoops,padBounds,compactPadMarkers,compactMarkerDiameter} from "./pads.ts";
+import {isCopperPad,padBounds,compactPadMarkers,compactMarkerDiameter} from "./pads.ts";
+import {separatedPadLayouts} from "./pad-display.ts";
 import type {Board,BoardPoint,BoardSegment,Side} from "./types.ts";
 import {componentEnvelope,type ComponentClass} from "./component-style.ts";
 import {layerRole,segmentRole,copperColor,type LayerAssignments,type CopperRole} from "./layers.ts";
@@ -11,7 +12,7 @@ export type GeneratedZone={kind:"zone";index:number;layerId:string;net:string;po
 export type GeneratedPlan={
   name:string;format:string;origin:BoardPoint;unitsPerMm:number;outline:BoardPoint[];holes:BoardPoint[][];outlineKind:"source"|"stitched"|"bounds";gapMm:number;
   thickness:number;exactStack:boolean;declaredThickness:boolean;bottom:number;top:number;layers:GeneratedLayer[];primitives:Primitive[];zones:GeneratedZone[];
-  stats:{traces:number;unplacedTraces:number;unknownWidths:number;padMarkers:number;parts:number;omittedParts:number;omittedPads:number;unplacedZones:number;viaSpans:number};
+  stats:{traces:number;unplacedTraces:number;unknownWidths:number;padMarkers:number;separatedPads:number;parts:number;omittedParts:number;omittedPads:number;unplacedZones:number;viaSpans:number};
   notes:string[];
 };
 const finite=(v:unknown):v is number=>typeof v==="number"&&Number.isFinite(v);
@@ -147,7 +148,7 @@ export function generatePcbPlan(board:Board,assignments:LayerAssignments={},unit
   layers.sort((a,b)=>b.y-a.y);
   const layerMap=new Map(layers.map(l=>[l.id,l]));
   const primitives:Primitive[]=[],zones:GeneratedZone[]=[];
-  const stats={traces:0,unplacedTraces:0,unknownWidths:0,padMarkers:0,parts:0,omittedParts:0,omittedPads:0,unplacedZones:0,viaSpans:0};
+  const stats={traces:0,unplacedTraces:0,unknownWidths:0,padMarkers:0,separatedPads:0,parts:0,omittedParts:0,omittedPads:0,unplacedZones:0,viaSpans:0};
   board.segments.forEach((s,index)=>{
     if(segmentRole(board,s,assignments)==="graphic")return;
     const id=trackLayers[index];if(!id)return;
@@ -158,14 +159,17 @@ export function generatePcbPlan(board:Board,assignments:LayerAssignments={},unit
   });
   const pinsByPart=board.parts.map(()=>[] as number[]);
   const compactPads=compactPadMarkers(board);
+  const padLayouts=separatedPadLayouts(board,units,pinsLayers);
   board.pins.forEach((p,i)=>{
     if(isCopperPad(p)&&p.part>=0&&p.part<pinsByPart.length)pinsByPart[p.part].push(i);
     if(!good(p))return;
     if(!pinsLayers[i].length){if(p.layers?.length!==0)stats.omittedPads++;return;}
     const a=local(p),known=positive(p.size?.x)&&positive(p.size?.y);
-    const exact=p.copperOutlines?.length?padLoops(p,board.unitsPerMm):undefined;
-    const bounds=exact?padBounds(exact):undefined;
-    const contours=exact&&bounds&&bounds.width>0&&bounds.height>0?exact.map(loop=>loop.map(pt=>({x:pt.x/bounds.width,y:pt.y/bounds.height}))):undefined;
+    const layout=padLayouts.get(i);
+    const visual=layout&&(layout.exact||layout.adjusted)?layout.loops:undefined;
+    const bounds=visual?padBounds(visual):undefined;
+    const contours=visual&&bounds&&bounds.width>0&&bounds.height>0?visual.map(loop=>loop.map(pt=>({x:pt.x/bounds.width,y:pt.y/bounds.height}))):undefined;
+    if(layout?.adjusted)stats.separatedPads++;
     if(!known)stats.padMarkers++;
     for(const id of pinsLayers[i]){const l=layerMap.get(id)!;
       primitives.push({kind:"pin",index:i,net:p.net,layerIds:[id],color:"#d7b66b",shape:contours?"polygon":known?"box":"cylinder",contours,markerDiameterMm:Math.min(.18,mm(compactPads.get(p)??0)),center:[a.x,l.y,-a.y],size:[contours?mm(bounds!.width):known?mm(p.size!.x):.24,Math.max(l.thickness,.04),contours?mm(bounds!.height):known?mm(p.size!.y):.24],angle:0});
@@ -217,6 +221,7 @@ export function generatePcbPlan(board:Board,assignments:LayerAssignments={},unit
     "Zonas de cobre: límites registrados. No se inventan pistas, conexiones ni capas internas.",
   ];
   if(references.size)notes.push(`${stats.unplacedTraces} tramos y ${stats.unplacedZones} zonas sin profundidad confirmada se conservan en planos de referencia identificados. En azul muestran la red registrada, no una ubicación física verificada. Confirma las capas desde el boardview 2D. No se inventan vías entre los planos.`);
+  if(stats.separatedPads)notes.push(`${stats.separatedPads} pads de geometría aproximada ajustados visualmente para dejar separación entre terminales; centros y redes originales intactos.`);
   if(stats.omittedPads)notes.push(`${stats.omittedPads} pads sin capa de cobre utilizable.`);
   if(stats.omittedParts)notes.push(`${stats.omittedParts} referencias de puntos/vías o sin cuerpo utilizable se representan mediante sus pads, si existen.`);
   if(stats.unknownWidths||stats.padMarkers)notes.push(`${stats.unknownWidths} pistas sin ancho y ${stats.padMarkers} pads sin tamaño usan marcadores visuales.`);

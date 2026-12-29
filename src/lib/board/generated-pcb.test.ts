@@ -10,7 +10,7 @@ import {segmentRole,drawingFace,segmentLayerVisible,displayLayerKey,getLayerRows
 import {pickBoardCopper} from "./geometry.ts";
 import {netGeometry,pickSurfaceCopper} from "./route3d.ts";
 import {TRACE_COLORS,MASK_TRACE_COLORS,WIREFRAME_TRACE_COLORS,TRACE_SELECTED_FILL,copperColor} from "./layers.ts";
-import {generatedViewLayerIds,generatedPaneLayerIds,generatedViewRects} from "./generated-view.ts";
+import {generatedViewLayerIds,generatedOpeningLayerIds,generatedXrayLayerIds,generatedPaneLayerIds,generatedViewRects} from "./generated-view.ts";
 import {XE_3D_ACCESS_PASSWORD} from "./access3d.ts";
 import type {Board,BoardSegment} from "./types.ts";
 import {createGeneratedModel,applyModelVisibility,createGeneratedHighlight,pickGenerated,exportGenerated,disposeGenerated} from "../../components/bench/generated-pcb-mesh.ts";
@@ -228,4 +228,25 @@ test("technical presentation preserves exact layer widths and restores the solid
   applyModelVisibility(m,p,ids,false,true,"bottom","mask");
   assert.equal(m.body.visible,true);assert.equal(m.preview.visible,false);
   disposeGenerated(m.root);
+});
+
+test("new 3D boards open with only confirmed outer layers, then manual X-ray enables hidden data",()=>{
+  const b=sample();b.format="XZZ";b.segments.push({...seg(4,4,8,4,"XZZ.Cu.99"),side:"top",net:"REF"});
+  const plan=generatePcbPlan(b),model=createGeneratedModel(plan);
+  const opening=generatedOpeningLayerIds(plan);
+  assert.deepEqual([...opening].sort(),["B.Cu","F.Cu"]);
+  for(const face of ["top","bottom"] as const){
+    const visible=applyModelVisibility(model,plan,generatedPaneLayerIds(plan,opening,face),false,true,face);
+    assert.deepEqual([...visible],[face==="top"?"F.Cu":"B.Cu"]);
+    assert.equal(model.body.material.transparent,false);
+    assert.ok(model.groups.filter(g=>g.object.visible&&!g.part).every(g=>g.layerIds.every(id=>visible.has(id))));
+  }
+  const xray=generatedXrayLayerIds(plan,opening,true);
+  assert.ok(xray.has("In1.Cu"));assert.ok([...xray].some(id=>id.startsWith("@ref:")));
+  for(const face of ["top","bottom"] as const){
+    const visible=applyModelVisibility(model,plan,generatedPaneLayerIds(plan,xray,face),true,true,face);
+    assert.ok(visible.has("In1.Cu"));
+  }
+  assert.deepEqual(generatedXrayLayerIds(plan,xray,false),opening);
+  disposeGenerated(model.root);
 });

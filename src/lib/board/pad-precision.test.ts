@@ -92,3 +92,42 @@ test("3D highlighted instances are compact without changing the original pad or 
  assert.ok(matches>0);assert.deepEqual(pad.size,normalSize);assert.ok(highlight.children.some(o=>o.name.startsWith("Pistas")));
  disposeGenerated(highlight);
 });
+
+test("legacy KiCad connector P9 pads remain individually separated in the generated 3D model",()=>{
+ const legacy={...board,pins:board.pins.map(p=>({...p,copperOutlines:undefined}))};
+ const before=JSON.stringify(legacy.pins);
+ const plan=generatePcbPlan(legacy);
+ const pins=legacy.pins.map((p,i)=>({p,i})).filter(({p})=>legacy.parts[p.part]?.name==="P9"&&p.side==="bottom").sort((a,b)=>a.p.x-b.p.x);
+ const interval=(i:number)=>{
+   const v=plan.primitives.find(p=>p.kind==="pin"&&p.index===i&&p.layerIds.includes("B.Cu"))!;
+   const xs=v.contours?.flat().map(p=>v.center[0]+p.x*v.size[0])??[v.center[0]-v.size[0]/2,v.center[0]+v.size[0]/2];
+   return [Math.min(...xs),Math.max(...xs)];
+ };
+ assert.ok(plan.stats.separatedPads>0);
+ for(let j=1;j<pins.length;j++){
+   if(Math.abs(pins[j].p.y-pins[j-1].p.y)>u*.01||pins[j].p.x-pins[j-1].p.x<u*.01)continue;
+   assert.ok(interval(pins[j-1].i)[1]<interval(pins[j].i)[0],"P9 contacts should have a visible gap");
+ }
+ assert.equal(JSON.stringify(legacy.pins),before);
+ assert.deepEqual(plan.primitives.filter(p=>p.kind==="trace"),generatePcbPlan(board).primitives.filter(p=>p.kind==="trace"));
+});
+
+test("fine-pitch approximate pins on both faces have gaps without altering exact pads or electrical nets",()=>{
+ const base=board.pins[0];
+ const pins=[...Array.from({length:6},(_,i)=>({...base,x:10*u+i*.15*u,y:10*u,side:"top" as const,layers:["F.Cu"],name:String(i),net:"N"+i,size:{x:.5*u,y:1*u},copperOutlines:undefined})),
+ ...Array.from({length:6},(_,i)=>({...base,x:10*u+i*.15*u,y:10*u,side:"bottom" as const,layers:["B.Cu"],name:String(i),net:"B"+i,size:undefined,copperOutlines:undefined}))];
+ const plan=generatePcbPlan({...board,pins,nails:[],parts:[],segments:[],copperZones:[]});
+ assert.equal(plan.stats.separatedPads,12);
+ for(const layer of ["F.Cu","B.Cu"]){
+   const row=plan.primitives.filter(p=>p.kind==="pin"&&p.layerIds.includes(layer)).sort((a,b)=>a.center[0]-b.center[0]);
+   assert.equal(row.length,6);
+   for(let i=1;i<row.length;i++){
+     const right=Math.max(...row[i-1].contours!.flat().map(p=>row[i-1].center[0]+p.x*row[i-1].size[0]));
+     const left=Math.min(...row[i].contours!.flat().map(p=>row[i].center[0]+p.x*row[i].size[0]));
+     assert.ok(left-right>=.0225-1e-8);
+     assert.equal(row[i].net,pins[row[i].index].net);
+   }
+ }
+ const coincident=generatePcbPlan({...board,pins:[pins[0],pins[6]],nails:[],parts:[],segments:[],copperZones:[]});
+ assert.equal(coincident.stats.separatedPads,0,"opposite surfaces must not shrink each other");
+});

@@ -830,7 +830,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     <div ref={wrapRef} className="relative min-h-0 min-w-0 flex-1 bg-white xe-workspace-black">
       <canvas
         ref={canvasRef}
-        className="h-full w-full touch-none"
+        className="h-full w-full touch-none cursor-crosshair"
         role="application"
         aria-label="Vista de la placa"
         onPointerDown={(event) => {

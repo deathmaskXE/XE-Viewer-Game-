@@ -4,12 +4,24 @@ import type {Side} from "./types.ts";
 /** The X-ray switch controls penetration; layer filters control which
  * recorded geometry is eligible. Include confirmed internal layers on
  * both exterior presets, so X-ray works from either side independently. */
-export function generatedViewLayerIds(plan:GeneratedPlan,mode:GeneratedFace):Set<string>{
+export function generatedViewLayerIds(plan:GeneratedPlan,mode:GeneratedFace,includeInner=true):Set<string>{
   const ids=generatedFaceLayerIds(plan,mode);
-  if(mode==="top"||mode==="bottom"||mode==="exterior"){
+  if(includeInner&&(mode==="top"||mode==="bottom"||mode==="exterior")){
     for(const id of generatedFaceLayerIds(plan,"inner"))ids.add(id);
   }
   return ids;
+}
+
+/** Each newly generated PCB opens with the two exterior faces only. */
+export function generatedOpeningLayerIds(plan:GeneratedPlan):Set<string>{
+  return new Set(plan.layers.filter(l=>l.role==="top"||l.role==="bottom").map(l=>l.id));
+}
+
+/** A deliberate X-ray toggle enables the recorded internal layers; on
+ * returning to solid mode the displayed filters reset to the outer faces. */
+export function generatedXrayLayerIds(plan:GeneratedPlan,filters:Set<string>,enabled:boolean):Set<string>{
+  if(!enabled)return generatedOpeningLayerIds(plan);
+  return new Set([...filters,...plan.layers.filter(l=>l.role==="inner"||l.role==="unknown").map(l=>l.id)]);
 }
 
 /** Two-camera mode displays the same board and net on each physical side.
