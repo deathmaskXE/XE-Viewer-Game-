@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
+import {compactMarkerDiameter} from "../../lib/board/pads.ts";
 import {opaqueFaceLayerIds} from "../../lib/board/generated-view.ts";
 import {pulseRanges,type FlowSpan} from "../../lib/board/diagnostic-route.ts";
 import type {Side} from "../../lib/board/types.ts";
@@ -19,29 +20,33 @@ function padGeometry(p:Primitive){
 }
 const black=new THREE.Color(TRACE_SELECTION_OUTLINE);
 const highlightHits=new WeakMap<THREE.Group,MeshGroup[]>();
+const markerSize=(p:Primitive)=>p.markerDiameterMm??compactMarkerDiameter(Math.min(p.size[0],p.size[2]),1);
 
 function createPrimitiveGroups(items:Primitive[],selected=false,xray=true){
   const result:MeshGroup[]=[],buckets=new Map<string,Primitive[]>();
   for(const p of items){
-    const key=[p.kind,p.shape,p.layerIds.join("|"),p.partSide??"",p.finish??"",selected?TRACE_SELECTED_FILL:p.color,p.contours?JSON.stringify(p.contours.map(loop=>loop.map(pt=>[Math.round(pt.x*1e6),Math.round(pt.y*1e6)]))):""].join(";");
+    const compact=selected&&(p.kind==="pin"||p.kind==="nail");
+    if(compact&&markerSize(p)<=0)continue;
+    const key=[p.kind,compact?"compact":p.shape,p.layerIds.join("|"),p.partSide??"",p.finish??"",selected?TRACE_SELECTED_FILL:p.color,!compact&&p.contours?JSON.stringify(p.contours.map(loop=>loop.map(pt=>[Math.round(pt.x*1e6),Math.round(pt.y*1e6)]))):""].join(";");
     const bucket=buckets.get(key)??[];bucket.push(p);buckets.set(key,bucket);
   }
   const dummy=new THREE.Object3D();
   for(const group of buckets.values()){
-    const sample=group[0],geometry=sample.shape==="polygon"?padGeometry(sample):sample.shape==="rounded"?new RoundedBoxGeometry(1,1,1,2,.075):sample.shape==="box"?box():cylinder();
+    const sample=group[0],compact=selected&&(sample.kind==="pin"||sample.kind==="nail"),geometry=compact?cylinder():sample.shape==="polygon"?padGeometry(sample):sample.shape==="rounded"?new RoundedBoxGeometry(1,1,1,2,.075):sample.shape==="box"?box():cylinder();
     const material=selected?new THREE.MeshBasicMaterial({color:TRACE_SELECTED_FILL,toneMapped:false,transparent:xray,depthTest:!xray,depthWrite:false}):
       sample.kind==="trace"?new THREE.MeshBasicMaterial({color:sample.color,toneMapped:false}):
       new THREE.MeshStandardMaterial({color:sample.color,metalness:sample.finish==="metal"?.63:sample.kind==="part"?.08:.42,roughness:sample.finish==="metal"?.3:sample.kind==="part"?.68:.42});
     const mesh=new THREE.InstancedMesh(geometry,material,group.length);
     mesh.name=(sample.kind==="part"?"Cuerpos aproximados":sample.kind==="pin"?"Pads":sample.kind==="nail"?"Vías/puntos": "Pistas")+" · "+sample.layerIds.join(", ");
-    mesh.userData={kind:sample.kind,layerIds:sample.layerIds,componentClass:sample.componentClass,partSide:sample.partSide};
+    mesh.userData={kind:sample.kind,layerIds:sample.layerIds,componentClass:sample.componentClass,partSide:sample.partSide,compactMarker:compact};
     const outline=selected&&sample.kind!=="part"&&sample.kind!=="pin"&&sample.kind!=="nail"?new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:black,toneMapped:false,transparent:xray,depthTest:!xray,depthWrite:false}),group.length):null;
     const joins=sample.kind==="trace"?new THREE.InstancedMesh(cylinder(),material,group.length*2):null;
     const joinOutline=joins&&outline?new THREE.InstancedMesh(joins.geometry,outline.material,group.length*2):null;
     group.forEach((p,i)=>{
       dummy.position.set(...p.center);dummy.rotation.set(0,p.angle,0);dummy.scale.set(...p.size);
       if(selected){
-        // Highlight the source copper footprint, without widening adjacent pads.
+        // Selection uses a small marker, independently of real pad dimensions.
+        if(compact)dummy.scale.set(markerSize(p),p.size[1],markerSize(p));
         dummy.scale.y+=.014;
       }
       dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
@@ -60,15 +65,15 @@ function createPrimitiveGroups(items:Primitive[],selected=false,xray=true){
     if(selected&&(sample.kind==="pin"||sample.kind==="nail")){
       const vertices:number[]=[];
       for(const p of group){
-        const [x,y,z]=p.center,[w,h,d]=p.size;
-        const loops=p.contours??[p.shape==="cylinder"?Array.from({length:32},(_,i)=>({x:Math.cos(i*Math.PI/16)/2,y:Math.sin(i*Math.PI/16)/2})):[{x:-.5,y:-.5},{x:.5,y:-.5},{x:.5,y:.5},{x:-.5,y:.5}]];
+        const [x,y,z]=p.center,h=p.size[1],w=markerSize(p),d=w;
+        const loops=[Array.from({length:32},(_,i)=>({x:Math.cos(i*Math.PI/16)/2,y:Math.sin(i*Math.PI/16)/2}))];
         for(const loop of loops)for(const sign of [-1,1])for(let i=0;i<loop.length;i++){
           const a=loop[i],b=loop[(i+1)%loop.length],yy=y+sign*(h/2+.008);
           vertices.push(x+a.x*w,yy,z-a.y*d,x+b.x*w,yy,z-b.y*d);
         }
       }
       const contour=new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices,3)),new THREE.LineBasicMaterial({color:black,depthTest:!xray,depthWrite:false,toneMapped:false}));
-      contour.name="Contorno exacto del pad";contour.renderOrder=22;result.push({object:contour,layerIds:sample.layerIds,part:false,span:false});
+      contour.name="Contorno del marcador compacto";contour.renderOrder=22;result.push({object:contour,layerIds:sample.layerIds,part:false,span:false});
     }
     const span=sample.kind==="nail"&&sample.layerIds.length>1;
     if(outline){outline.computeBoundingSphere();outline.renderOrder=20;outline.name="Contorno selección";result.push({object:outline,layerIds:sample.layerIds,part:false,span});}
@@ -189,29 +194,35 @@ export function createGeneratedHighlight(plan:GeneratedPlan,net:string,selection
 }
 
 export function pickGenerated(model:Model3D,ray:THREE.Raycaster,highlight?:THREE.Group|null):PickedPrimitive|null{
-  // If a hidden layer is displayed in the diagnostic highlight, it must be
-  // clickable just like visible copper. Prefer the visible overlay to geometry
-  // that is actually concealed below the board.
-  if(highlight?.userData.complete){
-    const groups=highlightHits.get(highlight)??[];
-    const hits=ray.intersectObjects(groups.map(g=>g.object),false);
-    const hit=hits[0],group=hit?groups.find(g=>g.object===hit.object):undefined;
-    if(hit&&group){
-      const item=hit.instanceId!==undefined?group.items?.[hit.instanceId]:hit.index!==undefined?group.zoneRefs?.[Math.floor(hit.index/2)]:undefined;
-      if(item)return {selection:{kind:item.kind,index:item.index},net:item.net};
-    }
-  }
   const candidates=model.groups.filter(g=>g.object.visible);
   const byObject=new Map(candidates.map(g=>[g.object,g]));
-  const hits=ray.intersectObjects(candidates.map(g=>g.object),false);
-  if(model.appearance==="boardview"||model.appearance==="technical")hits.sort((a,b)=>Number(byObject.get(a.object)?.part??false)-Number(byObject.get(b.object)?.part??false)||a.distance-b.distance);
-  const bodyDistance=model.body.material.transparent?Infinity:ray.intersectObject(model.body,false)[0]?.distance??Infinity;
-  for(const hit of hits){
-    if(hit.distance>bodyDistance+.045)continue;
-    const group=byObject.get(hit.object);
-    const item=hit.instanceId!==undefined?group?.items?.[hit.instanceId]:hit.index!==undefined?group?.zoneRefs?.[Math.floor(hit.index/2)]:undefined;
-    if(item)return {selection:{kind:item.kind,index:item.index},net:item.net};
+  const baseHits=ray.intersectObjects(candidates.map(g=>g.object),false);
+  if(model.appearance==="boardview"||model.appearance==="technical")baseHits.sort((a,b)=>Number(byObject.get(a.object)?.part??false)-Number(byObject.get(b.object)?.part??false)||a.distance-b.distance);
+  const bodyDistance=model.body.material.transparent||!model.body.visible?Infinity:ray.intersectObject(model.body,false)[0]?.distance??Infinity;
+  const hits=baseHits.filter(hit=>hit.distance<=bodyDistance+.045);
+  const itemAt=(hit:THREE.Intersection,group:MeshGroup|undefined)=>hit.instanceId!==undefined?group?.items?.[hit.instanceId]:hit.index!==undefined?group?.zoneRefs?.[Math.floor(hit.index/2)]:undefined;
+  const result=(item:Primitive|GeneratedZone):PickedPrimitive=>({selection:{kind:item.kind,index:item.index},net:item.net});
+  // A compact indicator must not shrink the clickable physical pad. If the ray
+  // intersects exposed actual copper, select that pad even when a trace's
+  // highlighted overlay is touching it. Do not select through an opaque part
+  // or through the opposite face.
+  const first=hits[0],firstGroup=first?byObject.get(first.object):undefined,firstItem=first?itemAt(first,firstGroup):undefined;
+  if(firstItem?.kind==="pin")return result(firstItem);
+  if(first&&firstGroup&&!firstGroup.part){
+    for(const hit of hits){
+      const group=byObject.get(hit.object),item=itemAt(hit,group);
+      if(item?.kind==="pin"&&hit.distance<=first.distance+.085&&group?.layerIds.some(id=>firstGroup.layerIds.includes(id)))return result(item);
+    }
   }
+  // Hidden-layer highlights remain pickable as before, but never steal a real
+  // pad hit. Base pads are still full-size and retain exact source geometry.
+  if(highlight?.userData.complete){
+    const groups=highlightHits.get(highlight)??[],overlayHits=ray.intersectObjects(groups.map(g=>g.object),false);
+    const hit=overlayHits[0],group=hit?groups.find(g=>g.object===hit.object):undefined;
+    const item=hit?itemAt(hit,group):undefined;
+    if(item)return result(item);
+  }
+  for(const hit of hits){const item=itemAt(hit,byObject.get(hit.object));if(item)return result(item);}
   return null;
 }
 

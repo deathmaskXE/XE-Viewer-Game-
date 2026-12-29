@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { acceptsSide, pickAt, pickTraceSegment, pickBoardCopper, prepare, type Bounds } from "@/lib/board/geometry";
-import {isCopperPad,padLoops,padBounds} from "@/lib/board/pads";
+import {isCopperPad,padLoops,padBounds,compactPadMarkers,compactMarkerDiameter,compactMarkerPixels} from "@/lib/board/pads";
 import type { Board, BoardPin, BoardSegment, Side } from "@/lib/board/types";
 import { formatMm, formatSpan } from "@/lib/board/units";
 import type { OverlayRecord, Tool, ViewSide } from "@/lib/bench/model";
@@ -75,7 +75,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   const rotation = useRef(0);
   const userMoved = useRef(false);
   const size = useRef({ w: 1, h: 1 });
-  const [hud, setHud] = useState("100%");
+  const [hud, setHud] = useState("100% · Pad compacto");
   const [cursor, setCursor] = useState("");
   const [hover, setHover] = useState<{ sx: number; sy: number; label: string } | null>(null);
   const images = useRef(new Map<string, HTMLImageElement>());
@@ -110,6 +110,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   const scaleOverlay = useBench((state) => state.scaleOverlay);
 
   const prep = useMemo(() => (board ? prepare(board) : null), [board]);
+  const padMarkers=useMemo(()=>board?compactPadMarkers(board):null,[board]);
   const displayOutline=useMemo(()=>board?(board.outline.length>=3?board.outline:recoverOutlineLoops(board.outlineSegments??[],board.unitsPerMm).loops[0]??[]):[],[board]);
   const partVisuals=useMemo(()=>{
     if(!board)return [];
@@ -191,7 +192,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
 
   const publishHud = () => {
     const pct = Math.round((cam.current.zoom / Math.max(fitZoom.current, 1e-9)) * 100);
-    setHud(`${pct}% · ${rotation.current}°`);
+    setHud(`${pct}% · ${rotation.current}° · Pad compacto`);
   };
 
   const draw = () => {
@@ -251,14 +252,13 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       const p = project(markerRef.current.x, markerRef.current.y);
       ctx.save();
       ctx.strokeStyle = "#00e5ff";
-      ctx.lineWidth = 5;
+      ctx.lineWidth = 2;
       ctx.setLineDash([]);
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
-      ctx.moveTo(p.x - 18, p.y); ctx.lineTo(p.x + 18, p.y);
-      ctx.moveTo(p.x, p.y - 18); ctx.lineTo(p.x, p.y + 18);
-      ctx.stroke();
-      ctx.strokeStyle = "#000000"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.moveTo(p.x-7,p.y);ctx.lineTo(p.x-4,p.y);ctx.moveTo(p.x+4,p.y);ctx.lineTo(p.x+7,p.y);
+      ctx.moveTo(p.x,p.y-7);ctx.lineTo(p.x,p.y-4);ctx.moveTo(p.x,p.y+4);ctx.lineTo(p.x,p.y+7);
+      ctx.strokeStyle="#10243a";ctx.stroke();
+      ctx.strokeStyle="#00e5ff";ctx.lineWidth=1;ctx.stroke();
       ctx.restore();
     }
 
@@ -344,7 +344,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       const theta=Math.atan2(q.y-p.y,q.x-p.x),zoom=cam.current.zoom*current.unitsPerMm;
       const bw=Math.max(1.5,visual.w*zoom),bh=Math.max(1.4,visual.h*zoom);
       if(p.x+bw+bh<0||p.y+bw+bh<0||p.x-bw-bh>w||p.y-bw-bh>h)return;
-      const selected=index===current.selectedPart;
+      const selected=index===current.selectedPart&&current.selectedPin==null;
       ctx.save();ctx.translate(p.x,p.y);ctx.rotate(theta);
       const transparent=appearanceRef.current==="boardview";
       if(!transparent){ctx.fillStyle="rgba(5,20,12,.42)";ctx.fillRect(-bw/2+.8,-bh/2+.9,bw,bh);}
@@ -463,16 +463,19 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     live.pins.forEach((pin,index)=>{
       const hot=route?route.points.some(p=>p.kind==="pin"&&p.index===index):(routeNet&&pin.net===routeNet)||current.selectedPin===index;
       if(!hot||!isCopperPad(pin)||!acceptsSide(pin.side,current.side))return;
-      const p=project(pin.x,pin.y),{path,bounds}=projectPad(pin,live.unitsPerMm),m=Math.max(bounds.width,bounds.height)*cam.current.zoom;
-      if(p.x+m<0||p.x-m>w||p.y+m<0||p.y-m>h)return;
-      ctx.save();ctx.fillStyle=blue;ctx.fill(path);
-      // Keep the navy border entirely within this terminal's copper.
-      ctx.clip(path);ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.min(2,Math.max(.3,Math.min(bounds.width,bounds.height)*cam.current.zoom*.16));ctx.stroke(path);ctx.restore();
+      const p=project(pin.x,pin.y),diameter=compactMarkerPixels(padMarkers?.get(pin)??0,cam.current.zoom);
+      if(diameter<=0||p.x+diameter<0||p.x-diameter>w||p.y+diameter<0||p.y-diameter>h)return;
+      const {path}=projectPad(pin,live.unitsPerMm);
+      // Only mark the electrical contact with a compact dot. Full copper stays
+      // its original size and the entire selected net's traces stay illuminated.
+      ctx.save();ctx.clip(path);ctx.beginPath();ctx.arc(p.x,p.y,diameter/2,0,Math.PI*2);
+      ctx.fillStyle=blue;ctx.fill();ctx.clip();ctx.strokeStyle=TRACE_SELECTION_OUTLINE;
+      ctx.lineWidth=Math.min(1.2,diameter*.26);ctx.stroke();ctx.restore();
     });
     live.nails.forEach((nail,index)=>{
       if(!(route?route.vias.has(index)||route.points.some(p=>p.kind==="nail"&&p.index===index):((routeNet&&nail.net===routeNet)||current.selectedNail===index))||!acceptsSide(nail.side,current.side))return;
-      const p=project(nail.x,nail.y),r=Math.max(1.5,(nail.diameter??.24*live.unitsPerMm)*cam.current.zoom/2);
-      ctx.save();ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);ctx.fillStyle=blue;ctx.fill();ctx.clip();ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.min(1.4,r*.3);ctx.stroke();ctx.restore();
+      const p=project(nail.x,nail.y),r=compactMarkerPixels(compactMarkerDiameter(nail.diameter??.24*live.unitsPerMm,live.unitsPerMm),cam.current.zoom)/2;
+      if(r<=0)return;ctx.save();ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);ctx.fillStyle=blue;ctx.fill();ctx.clip();ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.min(1.4,r*.3);ctx.stroke();ctx.restore();
     });
     ctx.restore();
     }
@@ -480,14 +483,13 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       const p = project(markerRef.current.x, markerRef.current.y);
       ctx.save();
       ctx.strokeStyle = "#00e5ff";
-      ctx.lineWidth = 5;
+      ctx.lineWidth = 2;
       ctx.setLineDash([]);
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
-      ctx.moveTo(p.x - 18, p.y); ctx.lineTo(p.x + 18, p.y);
-      ctx.moveTo(p.x, p.y - 18); ctx.lineTo(p.x, p.y + 18);
-      ctx.stroke();
-      ctx.strokeStyle = "#000000"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.moveTo(p.x-7,p.y);ctx.lineTo(p.x-4,p.y);ctx.moveTo(p.x+4,p.y);ctx.lineTo(p.x+7,p.y);
+      ctx.moveTo(p.x,p.y-7);ctx.lineTo(p.x,p.y-4);ctx.moveTo(p.x,p.y+4);ctx.lineTo(p.x,p.y+7);
+      ctx.strokeStyle="#10243a";ctx.stroke();
+      ctx.strokeStyle="#00e5ff";ctx.lineWidth=1;ctx.stroke();
       ctx.restore();
     }
 

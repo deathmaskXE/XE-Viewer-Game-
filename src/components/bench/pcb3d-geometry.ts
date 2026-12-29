@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { AssetResolver } from "@/lib/board/protected3d";
-import {padLoops} from "@/lib/board/pads";
+import {compactPadMarkers,compactMarkerDiameter} from "@/lib/board/pads";
 import type { Board } from "@/lib/board/types";
 import { buildFlowSpans,pulseRanges } from "@/lib/board/diagnostic-route";
 import { boardPointToWorld, netGeometry, type SurfaceSelection } from "@/lib/board/route3d";
@@ -51,7 +51,7 @@ export async function prepareBoardSkin(root:THREE.Object3D,components:Set<THREE.
 }
 export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean,selection?:SurfaceSelection|null){
   const group=new THREE.Group();group.name="Net: "+net;
-  const g=netGeometry(board,net,selection),h=board.copperHeightsMm??{};
+  const g=netGeometry(board,net,selection),h=board.copperHeightsMm??{},compactPads=compactPadMarkers(board);
   const point=(x:number,y:number,layer:string)=>{
     const p=boardPointToWorld(board,{x,y},layer);
     // In opaque view, offset only the visual highlight outside the solder mask.
@@ -85,7 +85,7 @@ export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean
     const viaCaps=g.vias.filter(v=>v.layers?.includes(layer));
     if(viaCaps.length){
       const caps=new THREE.InstancedMesh(new THREE.CircleGeometry(1,24),new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:xray,depthWrite:false,depthTest:!xray,toneMapped:false}),viaCaps.length);
-      viaCaps.forEach((v,i)=>{dummy.position.copy(point(v.x,v.y,layer));dummy.position.y+=layer==="B.Cu"?-.00004:.00004;dummy.rotation.set(-Math.PI/2,0,0);const r=Math.max((v.diameter??0)/board.unitsPerMm/2000,.0001);dummy.scale.set(r,r,1);dummy.updateMatrix();caps.setMatrixAt(i,dummy.matrix);});caps.renderOrder=14;caps.computeBoundingSphere();group.add(caps);
+      viaCaps.forEach((v,i)=>{dummy.position.copy(point(v.x,v.y,layer));dummy.position.y+=layer==="B.Cu"?-.00004:.00004;dummy.rotation.set(-Math.PI/2,0,0);const r=compactMarkerDiameter(v.diameter??.24*board.unitsPerMm,board.unitsPerMm)/board.unitsPerMm/2000;dummy.scale.set(r,r,1);dummy.updateMatrix();caps.setMatrixAt(i,dummy.matrix);});caps.renderOrder=14;caps.computeBoundingSphere();group.add(caps);
     }
     const pins=g.pins.filter(p=>p.layers?.includes(layer));
     if(pins.length){
@@ -93,21 +93,22 @@ export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean
       for(const p of pins){
         const origin=point(p.x,p.y,layer),sign=layer==="B.Cu"?-1:1,yy=origin.y+sign*.000031;
         const unit=board.unitsPerMm*1000;
-        for(const loop of padLoops(p,board.unitsPerMm)){
-          const pts=loop.map(p=>new THREE.Vector2(p.x/unit,p.y/unit));
-          for(const tri of THREE.ShapeUtils.triangulateShape(pts,[]))for(const i of tri)faces.push(origin.x+pts[i].x,yy,origin.z-pts[i].y);
-          for(let i=0;i<pts.length;i++){const a=pts[i],b=pts[(i+1)%pts.length];edges.push(origin.x+a.x,yy+sign*.000001,origin.z-a.y,origin.x+b.x,yy+sign*.000001,origin.z-b.y);}
-        }
+        const r=(compactPads.get(p)??0)/unit/2;
+        if(r<=0)continue;
+        // Tiny electrical contact marker; leave the actual KiCad copper alone.
+        const pts=Array.from({length:24},(_,i)=>new THREE.Vector2(Math.cos(i*Math.PI/12)*r,Math.sin(i*Math.PI/12)*r));
+        for(const tri of THREE.ShapeUtils.triangulateShape(pts,[]))for(const i of tri)faces.push(origin.x+pts[i].x,yy,origin.z-pts[i].y);
+        for(let i=0;i<pts.length;i++){const a=pts[i],b=pts[(i+1)%pts.length];edges.push(origin.x+a.x,yy+sign*.000001,origin.z-a.y,origin.x+b.x,yy+sign*.000001,origin.z-b.y);}
       }
       const pad=new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(faces,3)),new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:xray,depthWrite:false,depthTest:!xray,toneMapped:false}));
-      pad.renderOrder=14;group.add(pad);
+      pad.name="Marcadores de pad compactos";pad.renderOrder=14;group.add(pad);
       const border=new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(edges,3)),new THREE.LineBasicMaterial({color:TRACE_SELECTION_OUTLINE,depthWrite:false,depthTest:!xray,toneMapped:false}));border.renderOrder=15;group.add(border);
     }
   }
   if(xray&&g.vias.length){
     const vias=g.vias.filter(v=>v.layers?.some(l=>layers.has(l)));
     const mesh=new THREE.InstancedMesh(new THREE.CylinderGeometry(1,1,1,10),mat(TRACE_SELECTED_FILL),vias.length);
-    vias.forEach((v,i)=>{const a=point(v.x,v.y,v.layers![0]),b=point(v.x,v.y,v.layers![1]);const r=Math.max((v.diameter??0)/board.unitsPerMm/2000,.00007);dummy.position.copy(a).add(b).multiplyScalar(.5);dummy.rotation.set(0,0,0);dummy.scale.set(r,Math.max(Math.abs(a.y-b.y),.00005),r);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});mesh.renderOrder=13;mesh.computeBoundingSphere();group.add(mesh);
+    vias.forEach((v,i)=>{const a=point(v.x,v.y,v.layers![0]),b=point(v.x,v.y,v.layers![1]);const r=compactMarkerDiameter(v.diameter??.24*board.unitsPerMm,board.unitsPerMm)/board.unitsPerMm/2000;dummy.position.copy(a).add(b).multiplyScalar(.5);dummy.rotation.set(0,0,0);dummy.scale.set(r,Math.max(Math.abs(a.y-b.y),.00005),r);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});mesh.renderOrder=13;mesh.computeBoundingSphere();group.add(mesh);
   }
   return group;
 }
