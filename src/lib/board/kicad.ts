@@ -1,3 +1,4 @@
+import { ellipse,rectangle,roundedRectangle,normalizeLoop,loopDistance } from "./pads.ts";
 import { largestClosedContour } from "./contour.ts";
 import { MIL_PER_MM, type Board, type BoardPoint, type Side } from "./types.ts";
 
@@ -38,7 +39,7 @@ export function parseKicad(name: string, text: string): Board {
   const standalone = root[0] === "footprint" || root[0] === "module";
   if (standalone) root = ["kicad_pcb", root];
   if (root[0] !== "kicad_pcb") throw new Error("Abre la placa .kicad_pcb. Los esquemas y proyectos KiCad necesitan otro lector.");
-  const board: Board = { name: name.replace(/\.[^.]+$/, ""), format: standalone ? "KiCad huella" : "KiCad", unitsPerMm: MIL_PER_MM, parts: [], pins: [], nails: [], segments: [], outline: [], outlineSegments: [], availableLayers: [], copperZones: [] };
+  const board: Board = { name: name.replace(/\.[^.]+$/, ""), format: standalone ? "KiCad huella" : "KiCad", unitsPerMm: MIL_PER_MM, padGeometryVersion:1, parts: [], pins: [], nails: [], segments: [], outline: [], outlineSegments: [], availableLayers: [], copperZones: [] };
   const declaredThickness=number(child(child(root,"general"),"thickness"),1);
   if(declaredThickness>0)board.thicknessMm=declaredThickness;
   const isCopperLayer=(s:string)=>/^(F|B|In\d+)\.Cu$/.test(s);
@@ -88,6 +89,45 @@ export function parseKicad(name: string, text: string): Board {
     const rawWidth = number(child(node,"width"),1) || number(child(child(node,"stroke"),"width"),1);
     edges(points, transform, boundary, copper ? netName(node) : undefined, copper ? (layer === "F.Cu" ? "top" : layer === "B.Cu" ? "bottom" : "both") : undefined, layer, rawWidth>0 ? rawWidth*MIL_PER_MM : undefined);
   };
+  // KiCad pad orientation is the absolute board angle, not a second
+  // footprint-relative angle. Pad primitive coordinates use local Y-down.
+  const padCopperOutlines=(pad:Node,size:BoardPoint):BoardPoint[][]|undefined=>{
+    if(!(size.x>0&&size.y>0))return undefined;
+    const shape=str(pad,3),angle=number(child(pad,"at"),3)*Math.PI/180;
+    const transformPad=(p:BoardPoint)=>({x:(p.x*Math.cos(angle)+p.y*Math.sin(angle))*MIL_PER_MM,y:(p.x*Math.sin(angle)-p.y*Math.cos(angle))*MIL_PER_MM});
+    const actual=(loops:BoardPoint[][])=>loops.filter(l=>l.length>=3).map(l=>normalizeLoop(l.map(transformPad)));
+    if(shape==="circle")return actual([ellipse(size.x,size.y)]);
+    if(shape==="oval")return actual([roundedRectangle(size.x,size.y,Math.min(size.x,size.y)/2)]);
+    if(shape==="roundrect")return actual([roundedRectangle(size.x,size.y,Math.min(size.x,size.y)*Math.max(0,Math.min(.5,number(child(pad,"roundrect_rratio"),1))))]);
+    if(shape==="custom"){
+      const options=child(pad,"options"),anchor=str(child(options,"anchor"),1)==="rect"?rectangle(size.x,size.y):ellipse(size.x,size.y),loops:BoardPoint[][]=[];
+      const capsule=(a:BoardPoint,b:BoardPoint,width:number)=>{
+        if(!(width>0))return;const d=Math.hypot(b.x-a.x,b.y-a.y),alpha=Math.atan2(b.y-a.y,b.x-a.x);
+        if(!d){loops.push(ellipse(width,width,24).map(p=>({x:p.x+a.x,y:p.y+a.y})));return;}
+        loops.push(roundedRectangle(d+width,width,width/2).map(p=>({x:(a.x+b.x)/2+p.x*Math.cos(alpha)-p.y*Math.sin(alpha),y:(a.y+b.y)/2+p.x*Math.sin(alpha)+p.y*Math.cos(alpha)})));
+      };
+      for(const primitive of child(pad,"primitives").slice(1)){
+        if(!Array.isArray(primitive))continue;
+        const kind=str(primitive,0),width=number(child(primitive,"width"),1),filled=str(child(primitive,"fill"),1)==="yes"||str(child(primitive,"fill"),1)==="solid";
+        const a=point(child(primitive,"start")),b=point(child(primitive,"end"));let outline:BoardPoint[]=[];
+        if(kind==="gr_poly")outline=children(child(primitive,"pts"),"xy").map(point);
+        else if(kind==="gr_rect")outline=[a,{x:b.x,y:a.y},b,{x:a.x,y:b.y}];
+        else if(kind==="gr_circle"){const c=point(child(primitive,"center")),r=Math.hypot(b.x-c.x,b.y-c.y);outline=ellipse(r*2,r*2).map(p=>({x:p.x+c.x,y:p.y+c.y}));}
+        else if(kind==="gr_line"){capsule(a,b,width);continue;}
+        else if(kind==="gr_arc"&&child(primitive,"mid").length){const ps=arcPoints(a,point(child(primitive,"mid")),b);for(let i=1;i<ps.length;i++)capsule(ps[i-1],ps[i],width);continue;}
+        if(outline.length>=3){if(filled)loops.push(outline);if(width>0)for(let i=0;i<outline.length;i++)capsule(outline[i],outline[(i+1)%outline.length],width);}
+      }
+      // Avoid drawing an internal seam when the required anchor is already
+      // wholly covered by a filled copper primitive (e.g. Xbox MCU U8).
+      if(!loops.some(loop=>anchor.every(p=>loopDistance(loop,p.x,p.y)<1e-9)))loops.unshift(anchor);
+      return actual(loops);
+    }
+    if(shape==="trapezoid"){
+      const d=point(child(pad,"rect_delta")),x=size.x/2,y=size.y/2,dx=d.x/2,dy=d.y/2;
+      return actual([[{x:-x-dy,y:-y+dx},{x:x+dy,y:-y-dx},{x:x-dy,y:y+dx},{x:-x+dy,y:y-dx}]]);
+    }
+    return actual([rectangle(size.x,size.y)]);
+  };
   for (const footprint of [...children(root, "footprint"), ...children(root, "module")]) {
     const at = child(footprint, "at"), origin = point(at), angle = -number(at, 3)*Math.PI/180;
     const side: Side = str(child(footprint,"layer"),1).startsWith("B.") ? "bottom" : "top";
@@ -99,8 +139,10 @@ export function parseKicad(name: string, text: string): Board {
     board.parts.push({name:str(ref??[],2)||str(reference??[],2)||`U${index+1}`,side,kind:children(footprint,"pad").some(p=>str(p,2)==="thru_hole")?"th":"smd",device:str(value??[],2)||str(oldValue??[],2)||str(footprint,1),center:convert(origin),rot:number(at,3)});
     for(const pad of children(footprint,"pad")) {
       const position=convert(transform(point(child(pad,"at")))),layers=copperLayers(child(pad,"layers")),size=point(child(pad,"size"));
+      // Mask/paste-only records are not electrical pads and must never win a click.
+      if(!layers.length&&child(pad,"layers").length)continue;
       const both=layers.includes("F.Cu")&&layers.includes("B.Cu");
-      board.pins.push({...position,name:str(pad,1),part:index,net:netName(pad),side:both?"both":layers.includes("B.Cu")?"bottom":layers.includes("F.Cu")?"top":side,layers,size:{x:size.x*MIL_PER_MM,y:size.y*MIL_PER_MM}});
+      board.pins.push({...position,name:str(pad,1),part:index,net:netName(pad),side:both?"both":layers.includes("B.Cu")?"bottom":layers.includes("F.Cu")?"top":side,layers,size:{x:size.x*MIL_PER_MM,y:size.y*MIL_PER_MM},copperOutlines:padCopperOutlines(pad,size)});
     }
     for(const item of footprint) if(Array.isArray(item)&&str(item,0).startsWith("fp_")) graphic(item,transform);
   }

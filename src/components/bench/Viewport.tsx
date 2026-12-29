@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { acceptsSide, pickAt, pickTraceSegment, pickBoardCopper, prepare, type Bounds } from "@/lib/board/geometry";
+import {isCopperPad,padLoops,padBounds} from "@/lib/board/pads";
 import type { Board, BoardPin, BoardSegment, Side } from "@/lib/board/types";
 import { formatMm, formatSpan } from "@/lib/board/units";
 import type { OverlayRecord, Tool, ViewSide } from "@/lib/bench/model";
@@ -113,7 +114,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   const partVisuals=useMemo(()=>{
     if(!board)return [];
     const pinsByPart:BoardPin[][]=board.parts.map(()=>[]);
-    for(const p of board.pins)if(p.part>=0&&p.part<pinsByPart.length)pinsByPart[p.part].push(p);
+    for(const p of board.pins)if(isCopperPad(p)&&p.part>=0&&p.part<pinsByPart.length)pinsByPart[p.part].push(p);
     return board.parts.map((part,i)=>part.center||pinsByPart[i].length?componentEnvelope(part,pinsByPart[i],unitsPerMm):null);
   },[board,unitsPerMm]);
   const latest = useRef({
@@ -170,6 +171,14 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
       x: (wx - cam.current.x) * cam.current.zoom + w / 2,
       y: (cam.current.y - y) * cam.current.zoom + h / 2,
     };
+  };
+
+  // Identical source path for gold copper and blue selection, including
+  // rotation, the reflected underside, rounded and custom pad shapes.
+  const projectPad=(pin:BoardPin,units:number)=>{
+    const path=new Path2D(),loops=padLoops(pin,units);
+    for(const loop of loops){loop.forEach((pt,i)=>{const p=project(pin.x+pt.x,pin.y+pt.y);if(i===0)path.moveTo(p.x,p.y);else path.lineTo(p.x,p.y);});path.closePath();}
+    const bounds=padBounds(loops);return {path,bounds};
   };
 
   const unproject = (sx: number, sy: number) => {
@@ -359,19 +368,20 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
 
     if (layerRef.current.pads) for (let index = 0; index < live.pins.length; index++) {
       const pin = live.pins[index];
-      if (!pin || !acceptsSide(pin.side, current.side)) continue;
+      if (!pin || !isCopperPad(pin) || !acceptsSide(pin.side, current.side)) continue;
       const p = project(pin.x, pin.y);
-      if (p.x < -8 || p.y < -8 || p.x > w + 8 || p.y > h + 8) continue;
+      const {path,bounds}=projectPad(pin,live.unitsPerMm);
+      const margin=Math.max(bounds.width,bounds.height)*cam.current.zoom;
+      if (p.x < -margin || p.y < -margin || p.x > w + margin || p.y > h + margin) continue;
       const hot = false;
       const s = Math.max(1.4,.24*current.unitsPerMm*cam.current.zoom);
-      const pw=Math.max(1.4,pin.size?.x?pin.size.x*cam.current.zoom:s),ph=Math.max(1.4,pin.size?.y?pin.size.y*cam.current.zoom:s);
       ctx.globalAlpha = 1;
       ctx.save();
       ctx.shadowColor = "transparent"; ctx.shadowBlur = 0;
       ctx.strokeStyle = technical?"#8e876e":appearanceRef.current==="boardview"?"#c5aa70":hot ? "#e11919" : "#1a2417";
       ctx.lineWidth = hot ? 1.8 : 0.85;
-      ctx.strokeRect(p.x-pw/2,p.y-ph/2,pw,ph);
-      ctx.shadowBlur=0;if(appearanceRef.current!=="boardview"){ctx.fillStyle="#c5aa70";ctx.fillRect(p.x-pw/2,p.y-ph/2,pw,ph);}
+      ctx.shadowBlur=0;if(appearanceRef.current!=="boardview"){ctx.fillStyle="#c5aa70";ctx.fill(path);}
+      ctx.clip(path);ctx.stroke(path);
       ctx.restore();
       // Larger identifying rings for the two joystick potentiometers.
       const owner = live.parts[pin.part]?.name?.toUpperCase();
@@ -441,29 +451,28 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     live.segments.forEach((segment,index)=>{
       const role=segmentRole(live,segment,assignmentRef.current);
       if(role==="graphic"||!selectionLayerVisible(live,segment,layerRef.current,current.side,assignmentRef.current)||(route?!route.segments.has(index):(!(routeNet&&segment.net===routeNet)&&index!==current.selectedTrace)))return;
-      const width=Math.max(2.6,(segment.width??0)*cam.current.zoom);
+      const width=Math.max(.55,segment.width?segment.width*cam.current.zoom:1);
       let path=bluePaths.get(width);if(!path){path=new Path2D();bluePaths.set(width,path);}
       const a=project(segment.x1,segment.y1),b=project(segment.x2,segment.y2);
       path.moveTo(a.x,a.y);path.lineTo(b.x,b.y);
     });
     ctx.strokeStyle=TRACE_SELECTION_OUTLINE;
-    for(const [width,path] of bluePaths){ctx.lineWidth=width+2*TRACE_OUTLINE_PX;ctx.stroke(path);}
-    ctx.strokeStyle=blue;
     for(const [width,path] of bluePaths){ctx.lineWidth=width;ctx.stroke(path);}
+    ctx.strokeStyle=blue;
+    for(const [width,path] of bluePaths){ctx.lineWidth=Math.max(width*.65,width-2*TRACE_OUTLINE_PX);ctx.stroke(path);}
     live.pins.forEach((pin,index)=>{
       const hot=route?route.points.some(p=>p.kind==="pin"&&p.index===index):(routeNet&&pin.net===routeNet)||current.selectedPin===index;
-      if(!hot||!acceptsSide(pin.side,current.side))return;
-      const p=project(pin.x,pin.y);
-      const fallback=Math.max(4.5,.24*current.unitsPerMm*cam.current.zoom);
-      const width=Math.max(4.5,pin.size?.x?pin.size.x*cam.current.zoom:fallback),height=Math.max(4.5,pin.size?.y?pin.size.y*cam.current.zoom:fallback);
-      if(p.x+width<0||p.x-width>w||p.y+height<0||p.y-height>h)return;
-      ctx.fillStyle=blue;ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=1.4;
-      ctx.fillRect(p.x-width/2,p.y-height/2,width,height);ctx.strokeRect(p.x-width/2,p.y-height/2,width,height);
+      if(!hot||!isCopperPad(pin)||!acceptsSide(pin.side,current.side))return;
+      const p=project(pin.x,pin.y),{path,bounds}=projectPad(pin,live.unitsPerMm),m=Math.max(bounds.width,bounds.height)*cam.current.zoom;
+      if(p.x+m<0||p.x-m>w||p.y+m<0||p.y-m>h)return;
+      ctx.save();ctx.fillStyle=blue;ctx.fill(path);
+      // Keep the navy border entirely within this terminal's copper.
+      ctx.clip(path);ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.min(2,Math.max(.3,Math.min(bounds.width,bounds.height)*cam.current.zoom*.16));ctx.stroke(path);ctx.restore();
     });
     live.nails.forEach((nail,index)=>{
       if(!(route?route.vias.has(index)||route.points.some(p=>p.kind==="nail"&&p.index===index):((routeNet&&nail.net===routeNet)||current.selectedNail===index))||!acceptsSide(nail.side,current.side))return;
-      const p=project(nail.x,nail.y),r=Math.max(4.2,(nail.diameter??0)*cam.current.zoom/2);
-      ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);ctx.fillStyle=blue;ctx.fill();ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=1.4;ctx.stroke();
+      const p=project(nail.x,nail.y),r=Math.max(1.5,(nail.diameter??.24*live.unitsPerMm)*cam.current.zoom/2);
+      ctx.save();ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);ctx.fillStyle=blue;ctx.fill();ctx.clip();ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.min(1.4,r*.3);ctx.stroke();ctx.restore();
     });
     ctx.restore();
     }
@@ -539,9 +548,9 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
         const current=latest.current,board=current.board;
         if(board){ctx.save();ctx.translate(w/2,h/2);ctx.rotate(rotation.current*Math.PI/180);ctx.translate(-w/2,-h/2);ctx.lineCap="round";ctx.lineJoin="round";
           for(const span of diagnosticRef.current.flowSpans){const seg=board.segments[span.index];if(!seg||!selectionLayerVisible(board,seg,layerRef.current,current.side,assignmentRef.current))continue;
-            const a=project(seg.x1,seg.y1),b=project(seg.x2,seg.y2),width=Math.max(1.6,(seg.width??0)*cam.current.zoom*.8);
+            const a=project(seg.x1,seg.y1),b=project(seg.x2,seg.y2),width=Math.max(.55,seg.width?seg.width*cam.current.zoom:1);
             if(Math.max(a.x,b.x)<-20||Math.min(a.x,b.x)>w+20||Math.max(a.y,b.y)<-20||Math.min(a.y,b.y)>h+20)continue;
-            for(const [t,u] of pulseRanges(span,ms/1000)){ctx.beginPath();ctx.moveTo(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t);ctx.lineTo(a.x+(b.x-a.x)*u,a.y+(b.y-a.y)*u);ctx.strokeStyle="rgba(52,255,110,.32)";ctx.lineWidth=width+3;ctx.stroke();ctx.strokeStyle="#52ff6b";ctx.lineWidth=width;ctx.stroke();}
+            for(const [t,u] of pulseRanges(span,ms/1000)){ctx.beginPath();ctx.moveTo(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t);ctx.lineTo(a.x+(b.x-a.x)*u,a.y+(b.y-a.y)*u);ctx.strokeStyle="rgba(52,255,110,.32)";ctx.lineWidth=width;ctx.stroke();ctx.strokeStyle="#52ff6b";ctx.lineWidth=width*.75;ctx.stroke();}
           }ctx.restore();}
       }
       raf=requestAnimationFrame(paint);

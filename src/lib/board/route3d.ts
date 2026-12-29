@@ -1,3 +1,4 @@
+import {padDistance} from "./pads.ts";
 import type { Board, BoardPoint } from "./types.ts";
 export type SurfaceSelection={kind:"pin"|"nail"|"trace";index:number};
 export function netGeometry(board:Board,net:string,selection?:SurfaceSelection|null){
@@ -22,7 +23,7 @@ export function pickSurfaceCopper(board:Board,layer:string,x:number,y:number,tol
   // is no actual copper hit, so a neighboring terminal cannot steal a trace click.
   type Hit=SurfaceSelection&{net:string;reference:string;pin:string;distance:number;radius:number;priority:number};
   const hits:Hit[]=[];
-  board.pins.forEach((p,index)=>{if(p.layers?.includes(layer))hits.push({kind:"pin",index,net:p.net,reference:board.parts[p.part]?.name??"",pin:p.name,distance:Math.hypot(p.x-x,p.y-y),radius:Math.min(p.size?.x??0,p.size?.y??0)/2,priority:0});});
+  board.pins.forEach((p,index)=>{if(p.layers?.includes(layer))hits.push({kind:"pin",index,net:p.net,reference:board.parts[p.part]?.name??"",pin:p.name,distance:padDistance(p,board.unitsPerMm,x,y),radius:0,priority:0});});
   board.nails.forEach((v,index)=>{if(v.layers?.includes(layer))hits.push({kind:"nail",index,net:v.net,reference:"",pin:"",distance:Math.hypot(v.x-x,v.y-y),radius:(v.diameter??0)/2,priority:1});});
   board.segments.forEach((s,index)=>{if(s.layer===layer)hits.push({kind:"trace",index,net:s.net??"",reference:"",pin:"",distance:distanceToSegment(x,y,s.x1,s.y1,s.x2,s.y2),radius:(s.width??0)/2,priority:2});});
   const exact=hits.filter(h=>h.distance<=h.radius).sort((a,b)=>a.priority-b.priority||a.distance-b.distance);

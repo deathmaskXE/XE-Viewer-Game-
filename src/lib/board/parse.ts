@@ -905,6 +905,7 @@ function parseJson(name: string, text: string): Board {
       net:validString(s.net)?s.net:undefined,width:typeof s.width==="number"&&Number.isFinite(s.width)&&s.width>0?s.width:undefined,
       side:s.side==="top"||s.side==="bottom"||s.side==="both"?s.side:undefined})): [];
   board.segments=sanitizeSegments(source.segments);
+  if(source.padGeometryVersion===1)board.padGeometryVersion=1;
   if(typeof source.thicknessMm==="number"&&Number.isFinite(source.thicknessMm)&&source.thicknessMm>0)board.thicknessMm=source.thicknessMm;
   const numberMap=(v:unknown)=>v&&typeof v==="object"?Object.fromEntries(Object.entries(v).filter(([k,n])=>validString(k)&&typeof n==="number"&&Number.isFinite(n))):undefined;
   board.copperHeightsMm=numberMap(source.copperHeightsMm);
@@ -936,6 +937,7 @@ function parseJson(name: string, text: string): Board {
     name: String(pin?.name ?? ""),
     layers:Array.isArray(pin?.layers)?pin.layers.filter(validString):undefined,
     size:validPoint(pin?.size)&&pin.size.x>0&&pin.size.y>0?pin.size:undefined,
+    copperOutlines:Array.isArray(pin?.copperOutlines)?pin.copperOutlines.filter(loop=>Array.isArray(loop)&&loop.length>=3&&loop.every(validPoint)).map(loop=>loop.map(p=>({x:p.x,y:p.y}))):undefined,
   }));
   board.nails = (source.nails ?? []).map((nail, index) => ({
     x: Number(nail?.x) || 0,

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { AssetResolver } from "@/lib/board/protected3d";
+import {padLoops} from "@/lib/board/pads";
 import type { Board } from "@/lib/board/types";
 import { buildFlowSpans,pulseRanges } from "@/lib/board/diagnostic-route";
 import { boardPointToWorld, netGeometry, type SurfaceSelection } from "@/lib/board/route3d";
@@ -88,8 +89,19 @@ export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean
     }
     const pins=g.pins.filter(p=>p.layers?.includes(layer));
     if(pins.length){
-      const ring=new THREE.InstancedMesh(new THREE.CircleGeometry(1,24),new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:xray,depthWrite:false,depthTest:!xray,toneMapped:false}),pins.length);
-      pins.forEach((p,i)=>{dummy.position.copy(point(p.x,p.y,layer));dummy.position.y+=layer==="B.Cu"?-.000031:.000031;dummy.rotation.set(-Math.PI/2,0,0);const rx=Math.max((p.size?.x??0)/board.unitsPerMm/2000,.00013),ry=Math.max((p.size?.y??0)/board.unitsPerMm/2000,.00013);dummy.scale.set(rx,ry,1);dummy.updateMatrix();ring.setMatrixAt(i,dummy.matrix);});ring.renderOrder=14;ring.computeBoundingSphere();group.add(ring);
+      const faces:number[]=[],edges:number[]=[];
+      for(const p of pins){
+        const origin=point(p.x,p.y,layer),sign=layer==="B.Cu"?-1:1,yy=origin.y+sign*.000031;
+        const unit=board.unitsPerMm*1000;
+        for(const loop of padLoops(p,board.unitsPerMm)){
+          const pts=loop.map(p=>new THREE.Vector2(p.x/unit,p.y/unit));
+          for(const tri of THREE.ShapeUtils.triangulateShape(pts,[]))for(const i of tri)faces.push(origin.x+pts[i].x,yy,origin.z-pts[i].y);
+          for(let i=0;i<pts.length;i++){const a=pts[i],b=pts[(i+1)%pts.length];edges.push(origin.x+a.x,yy+sign*.000001,origin.z-a.y,origin.x+b.x,yy+sign*.000001,origin.z-b.y);}
+        }
+      }
+      const pad=new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(faces,3)),new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:xray,depthWrite:false,depthTest:!xray,toneMapped:false}));
+      pad.renderOrder=14;group.add(pad);
+      const border=new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(edges,3)),new THREE.LineBasicMaterial({color:TRACE_SELECTION_OUTLINE,depthWrite:false,depthTest:!xray,toneMapped:false}));border.renderOrder=15;group.add(border);
     }
   }
   if(xray&&g.vias.length){

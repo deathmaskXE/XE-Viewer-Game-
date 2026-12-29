@@ -1,3 +1,4 @@
+import {isCopperPad,padDistance} from "./pads.ts";
 import type { Board, BoardSegment, Side } from "@/lib/board/types";
 
 export type Bounds = {
@@ -57,6 +58,7 @@ export function prepare(board: Board): Prepared {
   };
 
   board.pins.forEach((pin, index) => {
+    if(!isCopperPad(pin))return;
     if (pin.part >= 0 && pin.part < pinsByPart.length) pinsByPart[pin.part].push(index);
     touchNet(pin.net)?.pins.push(index);
   });
@@ -137,16 +139,11 @@ export function pickAt(
   radius: number,
 ): PickHit {
   let pin: number | null = null;
-  let bestPin = radius * radius;
+  let bestPin = radius, bestCentre=Infinity;
   board.pins.forEach((item, index) => {
-    if (!acceptsSide(item.side, view)) return;
-    const dx = item.x - x;
-    const dy = item.y - y;
-    const d = dx * dx + dy * dy;
-    if (d <= bestPin) {
-      bestPin = d;
-      pin = index;
-    }
+    if (!acceptsSide(item.side, view)||!isCopperPad(item)) return;
+    const d=padDistance(item,board.unitsPerMm,x,y),centre=Math.hypot(item.x-x,item.y-y);
+    if(d<bestPin||(d===bestPin&&centre<bestCentre)){bestPin=d;bestCentre=centre;pin=index;}
   });
   if (pin != null) {
     const owner = board.pins[pin].part;
@@ -215,7 +212,7 @@ type CopperPickOptions={
   tracePriority?: (p:BoardSegment)=>number;
 };
 /** Rank actual visible copper containment before using nearby screen tolerance.
- * Unknown-sized pads use the same visual hit radius as their 2D markers. */
+ * Copper pads use their actual outline; proximity is considered only after containment. */
 export function pickBoardCopper(board:Board,x:number,y:number,zoom:number,options:CopperPickOptions={}):CopperHit|null{
   const z=Math.max(zoom,1e-9),tolerance=6/z;
   type Candidate=CopperHit&{edge:number;distance:number;priority:number};
@@ -223,20 +220,15 @@ export function pickBoardCopper(board:Board,x:number,y:number,zoom:number,option
   const add=(kind:CopperHit["kind"],index:number,net:string,edge:number,distance:number,priority:number)=>{
     if(edge<=tolerance)candidates.push({kind,index,net,edge,distance,priority});
   };
-  const marker=Math.max(1.4,Math.min(14,8*z))/2/z;
   board.pins.forEach((p,i)=>{
-    if(options.pin&&!options.pin(p,i))return;
-    const dx=Math.abs(x-p.x),dy=Math.abs(y-p.y),rx=marker,ry=marker;
-    // Known-size copper may be larger than the generic marker. Preserve
-    // visible marker selection, and prioritize actual copper containment.
-    const sx=Math.max(rx,(p.size?.x??0)/2),sy=Math.max(ry,(p.size?.y??0)/2);
-    const edge=Math.hypot(Math.max(0,dx-sx),Math.max(0,dy-sy));
-    add("pin",i,p.net,edge,Math.hypot(dx,dy),0);
+    if(!isCopperPad(p)||(options.pin&&!options.pin(p,i)))return;
+    const edge=padDistance(p,board.unitsPerMm,x,y);
+    add("pin",i,p.net,edge,Math.hypot(x-p.x,y-p.y),0);
   });
   board.nails.forEach((p,i)=>{
     if(options.nail&&!options.nail(p,i))return;
     const distance=Math.hypot(x-p.x,y-p.y);
-    add("nail",i,p.net,Math.max(0,distance-Math.max(4/z,(p.diameter??0)/2)),distance,1);
+    add("nail",i,p.net,Math.max(0,distance-Math.max(1.5/z,(p.diameter??.24*board.unitsPerMm)/2)),distance,1);
   });
   board.segments.forEach((p,i)=>{
     if(options.trace&&!options.trace(p,i))return;

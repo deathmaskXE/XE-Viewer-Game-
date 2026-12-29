@@ -1,3 +1,4 @@
+import {padDistance} from "./pads.ts";
 import type {Board,BoardPoint} from "./types.ts";
 import {drawingFace,segmentRole,type LayerAssignments} from "./layers.ts";
 export type CopperPoint={kind:"trace"|"pin"|"nail";index:number};
@@ -41,7 +42,7 @@ function seeds(b:Board,g:Graph,p:CopperPoint,a:LayerAssignments):number[]{
   const rx=Math.max(g.units*.002,(size?.x??diam??0)/2),ry=Math.max(g.units*.002,(size?.y??diam??0)/2);
   const sides=pin.side;return g.nodes.flatMap((n,i)=>{
     const known=pin.layers?.length?pin.layers.includes(n.layer):sides==="both"||drawingFace(b,{layer:n.layer.split("@")[0],side:n.layer.endsWith("@bottom")?"bottom":n.layer.endsWith("@top")?"top":n.layer==="top"?"top":n.layer==="bottom"?"bottom":undefined},a)===sides;
-    return known&&Math.abs(n.p.x-pin.x)<=rx&&Math.abs(n.p.y-pin.y)<=ry?[i]:[];
+    return known&&(p.kind==="pin"?padDistance(b.pins[p.index],g.units,n.p.x,n.p.y)<=g.units*.002:Math.hypot(n.p.x-pin.x,n.p.y-pin.y)<=Math.max(rx,ry))?[i]:[];
   });
 }
 function distances(g:Graph,start:number[]){

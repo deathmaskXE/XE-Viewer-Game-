@@ -1,3 +1,4 @@
+import {isCopperPad,padLoops,padBounds} from "./pads.ts";
 import type {Board,BoardPoint,BoardSegment,Side} from "./types.ts";
 import {componentEnvelope,type ComponentClass} from "./component-style.ts";
 import {layerRole,segmentRole,copperColor,type LayerAssignments,type CopperRole} from "./layers.ts";
@@ -5,7 +6,7 @@ import {layerRole,segmentRole,copperColor,type LayerAssignments,type CopperRole}
 export type GeneratedLayer={id:string;label:string;role:CopperRole|"unknown";y:number;thickness:number;verified:boolean;sourceId?:string;referenceSide?:Side};
 export type GeneratedKind="trace"|"pin"|"nail"|"part"|"zone";
 export type GeneratedSelection={kind:GeneratedKind;index:number};
-export type Primitive={kind:Exclude<GeneratedKind,"zone">;index:number;net:string;layerIds:string[];color:string;shape:"box"|"cylinder"|"rounded";partSide?:Side;componentClass?:ComponentClass;finish?:"metal"|"body";center:[number,number,number];size:[number,number,number];angle:number};
+export type Primitive={kind:Exclude<GeneratedKind,"zone">;index:number;net:string;layerIds:string[];color:string;shape:"box"|"cylinder"|"rounded"|"polygon";contours?:BoardPoint[][];partSide?:Side;componentClass?:ComponentClass;finish?:"metal"|"body";center:[number,number,number];size:[number,number,number];angle:number};
 export type GeneratedZone={kind:"zone";index:number;layerId:string;net:string;points:[number,number,number][]};
 export type GeneratedPlan={
   name:string;format:string;origin:BoardPoint;unitsPerMm:number;outline:BoardPoint[];holes:BoardPoint[][];outlineKind:"source"|"stitched"|"bounds";gapMm:number;
@@ -157,13 +158,16 @@ export function generatePcbPlan(board:Board,assignments:LayerAssignments={},unit
   });
   const pinsByPart=board.parts.map(()=>[] as number[]);
   board.pins.forEach((p,i)=>{
-    if(p.part>=0&&p.part<pinsByPart.length)pinsByPart[p.part].push(i);
+    if(isCopperPad(p)&&p.part>=0&&p.part<pinsByPart.length)pinsByPart[p.part].push(i);
     if(!good(p))return;
     if(!pinsLayers[i].length){if(p.layers?.length!==0)stats.omittedPads++;return;}
     const a=local(p),known=positive(p.size?.x)&&positive(p.size?.y);
+    const exact=p.copperOutlines?.length?padLoops(p,board.unitsPerMm):undefined;
+    const bounds=exact?padBounds(exact):undefined;
+    const contours=exact&&bounds&&bounds.width>0&&bounds.height>0?exact.map(loop=>loop.map(pt=>({x:pt.x/bounds.width,y:pt.y/bounds.height}))):undefined;
     if(!known)stats.padMarkers++;
     for(const id of pinsLayers[i]){const l=layerMap.get(id)!;
-      primitives.push({kind:"pin",index:i,net:p.net,layerIds:[id],color:"#d7b66b",shape:known?"box":"cylinder",center:[a.x,l.y,-a.y],size:[known?mm(p.size!.x):.24,Math.max(l.thickness,.04),known?mm(p.size!.y):.24],angle:0});
+      primitives.push({kind:"pin",index:i,net:p.net,layerIds:[id],color:"#d7b66b",shape:contours?"polygon":known?"box":"cylinder",contours,center:[a.x,l.y,-a.y],size:[contours?mm(bounds!.width):known?mm(p.size!.x):.24,Math.max(l.thickness,.04),contours?mm(bounds!.height):known?mm(p.size!.y):.24],angle:0});
     }
   });
   board.nails.forEach((v,i)=>{

@@ -13,32 +13,35 @@ export type Model3D={root:THREE.Group;body:THREE.Mesh<THREE.BufferGeometry,THREE
 export type PickedPrimitive={selection:GeneratedSelection;net:string};
 const box=()=>new THREE.BoxGeometry(1,1,1);
 const cylinder=()=>new THREE.CylinderGeometry(.5,.5,1,18);
+function padGeometry(p:Primitive){
+  const shapes=(p.contours??[]).map(loop=>new THREE.Shape(loop.map(pt=>new THREE.Vector2(pt.x,pt.y))));
+  const g=new THREE.ExtrudeGeometry(shapes,{depth:1,bevelEnabled:false,steps:1});g.rotateX(-Math.PI/2);g.translate(0,-.5,0);return g;
+}
 const black=new THREE.Color(TRACE_SELECTION_OUTLINE);
 const highlightHits=new WeakMap<THREE.Group,MeshGroup[]>();
 
 function createPrimitiveGroups(items:Primitive[],selected=false,xray=true){
   const result:MeshGroup[]=[],buckets=new Map<string,Primitive[]>();
   for(const p of items){
-    const key=[p.kind,p.shape,p.layerIds.join("|"),p.partSide??"",p.finish??"",selected?TRACE_SELECTED_FILL:p.color].join(";");
+    const key=[p.kind,p.shape,p.layerIds.join("|"),p.partSide??"",p.finish??"",selected?TRACE_SELECTED_FILL:p.color,p.contours?JSON.stringify(p.contours.map(loop=>loop.map(pt=>[Math.round(pt.x*1e6),Math.round(pt.y*1e6)]))):""].join(";");
     const bucket=buckets.get(key)??[];bucket.push(p);buckets.set(key,bucket);
   }
   const dummy=new THREE.Object3D();
   for(const group of buckets.values()){
-    const sample=group[0],geometry=sample.shape==="rounded"?new RoundedBoxGeometry(1,1,1,2,.075):sample.shape==="box"?box():cylinder();
+    const sample=group[0],geometry=sample.shape==="polygon"?padGeometry(sample):sample.shape==="rounded"?new RoundedBoxGeometry(1,1,1,2,.075):sample.shape==="box"?box():cylinder();
     const material=selected?new THREE.MeshBasicMaterial({color:TRACE_SELECTED_FILL,toneMapped:false,transparent:xray,depthTest:!xray,depthWrite:false}):
       sample.kind==="trace"?new THREE.MeshBasicMaterial({color:sample.color,toneMapped:false}):
       new THREE.MeshStandardMaterial({color:sample.color,metalness:sample.finish==="metal"?.63:sample.kind==="part"?.08:.42,roughness:sample.finish==="metal"?.3:sample.kind==="part"?.68:.42});
     const mesh=new THREE.InstancedMesh(geometry,material,group.length);
     mesh.name=(sample.kind==="part"?"Cuerpos aproximados":sample.kind==="pin"?"Pads":sample.kind==="nail"?"Vías/puntos": "Pistas")+" · "+sample.layerIds.join(", ");
     mesh.userData={kind:sample.kind,layerIds:sample.layerIds,componentClass:sample.componentClass,partSide:sample.partSide};
-    const outline=selected&&sample.kind!=="part"?new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:black,toneMapped:false,transparent:xray,depthTest:!xray,depthWrite:false}),group.length):null;
+    const outline=selected&&sample.kind!=="part"&&sample.kind!=="pin"&&sample.kind!=="nail"?new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:black,toneMapped:false,transparent:xray,depthTest:!xray,depthWrite:false}),group.length):null;
     const joins=sample.kind==="trace"?new THREE.InstancedMesh(cylinder(),material,group.length*2):null;
     const joinOutline=joins&&outline?new THREE.InstancedMesh(joins.geometry,outline.material,group.length*2):null;
     group.forEach((p,i)=>{
       dummy.position.set(...p.center);dummy.rotation.set(0,p.angle,0);dummy.scale.set(...p.size);
       if(selected){
-        // Preserve the exact recorded track width; only pad visibility gets a minimum.
-        if(p.kind==="pin"||p.kind==="nail"){dummy.scale.x=Math.max(.22,dummy.scale.x);dummy.scale.z=Math.max(.22,dummy.scale.z);}
+        // Highlight the source copper footprint, without widening adjacent pads.
         dummy.scale.y+=.014;
       }
       dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
@@ -54,6 +57,19 @@ function createPrimitiveGroups(items:Primitive[],selected=false,xray=true){
       }
     });
     mesh.computeBoundingSphere();mesh.renderOrder=selected?21:3;
+    if(selected&&(sample.kind==="pin"||sample.kind==="nail")){
+      const vertices:number[]=[];
+      for(const p of group){
+        const [x,y,z]=p.center,[w,h,d]=p.size;
+        const loops=p.contours??[p.shape==="cylinder"?Array.from({length:32},(_,i)=>({x:Math.cos(i*Math.PI/16)/2,y:Math.sin(i*Math.PI/16)/2})):[{x:-.5,y:-.5},{x:.5,y:-.5},{x:.5,y:.5},{x:-.5,y:.5}]];
+        for(const loop of loops)for(const sign of [-1,1])for(let i=0;i<loop.length;i++){
+          const a=loop[i],b=loop[(i+1)%loop.length],yy=y+sign*(h/2+.008);
+          vertices.push(x+a.x*w,yy,z-a.y*d,x+b.x*w,yy,z-b.y*d);
+        }
+      }
+      const contour=new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices,3)),new THREE.LineBasicMaterial({color:black,depthTest:!xray,depthWrite:false,toneMapped:false}));
+      contour.name="Contorno exacto del pad";contour.renderOrder=22;result.push({object:contour,layerIds:sample.layerIds,part:false,span:false});
+    }
     const span=sample.kind==="nail"&&sample.layerIds.length>1;
     if(outline){outline.computeBoundingSphere();outline.renderOrder=20;outline.name="Contorno selección";result.push({object:outline,layerIds:sample.layerIds,part:false,span});}
     result.push({object:mesh,layerIds:sample.layerIds,part:sample.kind==="part",partSide:sample.partSide,span,items:group});
@@ -107,6 +123,7 @@ function createBoardviewPreview(plan:GeneratedPlan){
     // Actual pad and estimated package perimeter on its outward surface.
     const rear=p.partSide==="bottom"||p.layerIds.some(id=>layerById.get(id)?.role==="bottom"||layerById.get(id)?.referenceSide==="bottom");
     const yy=y+(rear?-1:1)*h/2,cos=Math.cos(angle),sin=Math.sin(angle);
+    if(p.contours){for(const loop of p.contours)for(let i=0;i<loop.length;i++){const a=loop[i],c=loop[(i+1)%loop.length];b.vertices.push(x+a.x*w,yy,z-a.y*d,x+c.x*w,yy,z-c.y*d);}continue;}
     const points=p.shape==="cylinder"?Array.from({length:12},(_,i)=>[Math.cos(2*Math.PI*i/12)*w/2,Math.sin(2*Math.PI*i/12)*d/2]):[[-w/2,-d/2],[w/2,-d/2],[w/2,d/2],[-w/2,d/2]];
     for(let i=0;i<points.length;i++){const a=points[i],c=points[(i+1)%points.length];b.vertices.push(x+a[0]*cos+a[1]*sin,yy,z-a[0]*sin+a[1]*cos,x+c[0]*cos+c[1]*sin,yy,z-c[0]*sin+c[1]*cos);}
   }

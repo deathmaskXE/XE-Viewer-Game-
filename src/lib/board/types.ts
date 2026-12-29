@@ -25,6 +25,8 @@ export type BoardPin = {
   /** Copper layers and pad size explicitly present in the source. */
   layers?: string[];
   size?: BoardPoint;
+  /** Source copper perimeter(s), relative to the centre, already rotated in board coordinates. */
+  copperOutlines?: BoardPoint[][];
 };
 
 export type BoardNail = {
@@ -58,6 +60,8 @@ export type BoardCopperZone = { layer: string; net?: string; points: BoardPoint[
 export type Board = {
   name: string;
   format: string;
+  /** Indicates the KiCad reader preserved pad outlines and removed non-copper records. */
+  padGeometryVersion?: 1;
   /** How many file units make one millimeter. */
   unitsPerMm: number;
   outline: BoardPoint[];

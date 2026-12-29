@@ -225,7 +225,7 @@ export function Bench() {
   const openPcb1914 = async (entry: Pcb1914, reference: string, net: string, selection?:SurfaceSelection|null) => {
     const name = entry.file + ".kicad_pcb";
     const base = import.meta.env.BASE_URL + "models/xbox1914/";
-    const existing = useBench.getState().projects.find(p => p.sourceName === name && p.board?.format === "KiCad" && !!p.board.copperHeightsMm);
+    const existing = useBench.getState().projects.find(p => p.sourceName === name && p.board?.format === "KiCad" && p.board.padGeometryVersion===1 && !!p.board.copperHeightsMm);
     if (existing) await activate(existing.id);
     else {
       const [pcb, pdf] = await Promise.all([fetch(base + name), fetch(base + entry.pdf)]);
@@ -391,7 +391,7 @@ export function Bench() {
   const splitDocuments=diagramOpen&&diagramLayout==="split";
   const showBoardTools=boardTools&&(!diagramOpen||(splitDocuments&&!visibleLeft));
   const selected = selectedPart != null ? board?.parts[selectedPart] : null;
-  const selectedPins = useMemo(()=>board && selectedPart != null ? board.pins.filter((pin) => pin.part === selectedPart) : [],[board,selectedPart]);
+  const selectedPins = useMemo(()=>board && selectedPart != null ? board.pins.filter((pin) => pin.part === selectedPart && (pin.layers===undefined||pin.layers.length>0)) : [],[board,selectedPart]);
   const nail = selectedNail != null ? board?.nails[selectedNail] : null;
   const schematicLabels=useMemo(()=>new Set(board?[...board.parts.map(p=>p.name.toUpperCase()),...board.pins.map(p=>p.net.toUpperCase()),...board.segments.map(s=>(s.net??"").toUpperCase())].filter(Boolean):[]),[board]);
   const selectFromSchematic=(label:string)=>{
