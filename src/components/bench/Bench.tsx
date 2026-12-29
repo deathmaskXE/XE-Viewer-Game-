@@ -27,6 +27,8 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {DiagnosticControls,PointRouteStatus,SmartNetInspector} from "@/components/bench/DiagnosticControls";
+import {buildFlowSpans,findPointRoute,type CopperPoint} from "@/lib/board/diagnostic-route";
 import { CopperAppearanceControl } from "@/components/bench/CopperAppearanceControl";
 import { NexusViewer } from "@/components/bench/NexusViewer";
 import { DiagramPane } from "@/components/bench/DiagramPane";
@@ -99,6 +101,9 @@ export function Bench() {
   useEffect(()=>{if(!rearOpen)setLinkedCamera(null);},[rearOpen]);
   const [syncLayers, setSyncLayers] = useState(false);
   const [appearance,setAppearance]=useState<CopperAppearance>("mask");
+  const [clean,setClean]=useState(false),[illuminate,setIlluminate]=useState(true),[flow,setFlow]=useState(true),[pathMode,setPathMode]=useState(false);
+  const [origin,setOrigin]=useState<CopperPoint|null>(null),[dest,setDest]=useState<CopperPoint|null>(null);
+  useEffect(()=>{setOrigin(null);setDest(null);},[project?.id]);
   const [frontLayers, setFrontLayers] = useState<BoardLayerState>({...DEFAULT_BOARD_LAYERS});
   const [rearLayers, setRearLayers] = useState<BoardLayerState>({...DEFAULT_BOARD_LAYERS});
   const layerAssignments:LayerAssignments=project?.layerAssignments??EMPTY_LAYER_ASSIGNMENTS;
@@ -334,6 +339,12 @@ export function Bench() {
   ]);
 
   const board = project?.board ?? null;
+  useEffect(()=>{setOrigin(null);setDest(null);},[board]);
+  const pointRoute=useMemo(()=>board&&origin&&dest?findPointRoute(board,origin,dest,layerAssignments):null,[board,origin,dest,layerAssignments]);
+  const routeFilter=useMemo(()=>pathMode&&pointRoute?{segments:new Set(pointRoute.segments),vias:new Set(pointRoute.vias),points:[origin!,dest!]}:undefined,[pathMode,pointRoute,origin,dest]);
+  const originPoint:CopperPoint|null=selectedPin!=null?{kind:"pin",index:selectedPin}:selectedNail!=null?{kind:"nail",index:selectedNail}:selectedTrace!=null?{kind:"trace",index:selectedTrace}:null;
+  const flowSpans=useMemo(()=>!board||!flow||clean?[]:pathMode&&pointRoute?pointRoute.spans:buildFlowSpans(board,selectedNet??"",originPoint,layerAssignments),[board,flow,clean,pathMode,pointRoute,selectedNet,selectedPin,selectedNail,selectedTrace,layerAssignments]);
+  const capturePoint=(p:CopperPoint)=>{if(pathMode&&!clean){if(!origin||dest){setOrigin(p);setDest(null);}else setDest(p);}};
   const generatedSelection:GeneratedSelection|null=selectedPin!=null?{kind:"pin",index:selectedPin}:selectedTrace!=null?{kind:"trace",index:selectedTrace}:selectedNail!=null?{kind:"nail",index:selectedNail}:selectedPart!=null?{kind:"part",index:selectedPart}:null;
   const applyGeneratedSelection=(net:string,selection:GeneratedSelection|null)=>{
     const state=useBench.getState();
@@ -382,6 +393,14 @@ export function Bench() {
   const selected = selectedPart != null ? board?.parts[selectedPart] : null;
   const selectedPins = useMemo(()=>board && selectedPart != null ? board.pins.filter((pin) => pin.part === selectedPart) : [],[board,selectedPart]);
   const nail = selectedNail != null ? board?.nails[selectedNail] : null;
+  const schematicLabels=useMemo(()=>new Set(board?[...board.parts.map(p=>p.name.toUpperCase()),...board.pins.map(p=>p.net.toUpperCase()),...board.segments.map(s=>(s.net??"").toUpperCase())].filter(Boolean):[]),[board]);
+  const selectFromSchematic=(label:string)=>{
+    if(!board)return;const matches=board.parts.map((p,i)=>({p,i})).filter(({p})=>p.name.toUpperCase()===label);
+    if(matches.length===1){const {p,i}=matches[0];if(side!=="both"&&p.side!=="both")setSide(p.side);selectNet(null);selectPart(i,true);return;}
+    if(matches.length>1){setQuery(label);openParts(true);return;}
+    const net=[...board.pins.map(p=>p.net),...board.segments.map(s=>s.net??"")].find(n=>n.toUpperCase()===label);
+    if(net){selectPart(null);selectNet(net);openParts(true);}
+  };
   const boardWidth = prep ? Math.max(1, prep.bounds.maxX - prep.bounds.minX) : 1;
   const unitId = UNIT_PRESETS.find((preset) => Math.abs(preset.unitsPerMm - (project?.unitsPerMm ?? 0)) < 1e-4)?.id ?? "mil";
 
@@ -540,9 +559,10 @@ export function Bench() {
           </div>
         </details>
         {showBoardTools ? <>
-        <Button variant="quiet" disabled={importing} onClick={() => {beforeImportIds.current=project?.diagrams.map(d=>d.id)??[];compareRef.current?.click();}}>Comparar diagrama</Button>
+        <Button variant="quiet" disabled={importing} onClick={() => {beforeImportIds.current=project?.diagrams.map(d=>d.id)??[];compareRef.current?.click();}}>Comparar esquemático</Button>
         {board && rearOpen ? <Button variant={syncLayers ? "primary" : "quiet"} aria-pressed={syncLayers} onClick={() => { if (!syncLayers && board) { const values={...frontLayers};setFrontLayers(values);setRearLayers(values); } setSyncLayers(!syncLayers); }}>{syncLayers ? "🔗 Capas sincronizadas" : "🔓 Capas independientes"}</Button> : null}
-        <CopperAppearanceControl value={appearance} onChange={setAppearance}/>
+        <CopperAppearanceControl value={clean?"technical":appearance} onChange={v=>{setClean(false);setAppearance(v);}}/>
+        <DiagnosticControls clean={clean} onClean={()=>setClean(v=>!v)} highlight={illuminate} onHighlight={()=>setIlluminate(v=>!v)} flow={flow} onFlow={()=>setFlow(v=>!v)} pathMode={pathMode} onPathMode={()=>{setPathMode(v=>!v);setOrigin(null);setDest(null);}}/>
         <Button variant={rearOpen ? "primary" : "quiet"} aria-pressed={rearOpen} onClick={() => setSide(rearOpen ? "top" : "both")}>Dos caras</Button>
         <div className="flex rounded-panel border border-border p-1">
           {(
@@ -743,11 +763,13 @@ export function Bench() {
                 />
               ) : ready ? (
                 <section className="flex min-w-0 flex-1 flex-col">
+                {board ? <PointRouteStatus board={board} enabled={pathMode&&!clean} origin={origin} dest={dest} route={pointRoute} onClear={()=>{setOrigin(null);setDest(null);}}/> : null}
                 {board ? layerControls(side==="bottom"?"rear":"front") : null}
                 {board && rearOpen ? <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Frontal</h2> : null}
                 <Viewport
-                  layers={side==="bottom"?rearLayers:frontLayers}
-                  appearance={appearance}
+                  layers={clean?DEFAULT_BOARD_LAYERS:side==="bottom"?rearLayers:frontLayers}
+                  appearance={clean?"technical":appearance}
+                  illuminate={illuminate&&!clean} flowSpans={flowSpans} routeFilter={routeFilter} onCopperPoint={capturePoint}
                   layerAssignments={layerAssignments}
                   ref={viewRef}
                   linked={rearOpen}
@@ -758,7 +780,7 @@ export function Bench() {
                   viewMirror={rearOpen && board ? false : undefined}
                   board={board}
                   projectId={project?.id ?? null}
-                  overlays={project?.overlays ?? []}
+                  overlays={clean&&board?[]:project?.overlays ?? []}
                   urls={urls}
                   unitsPerMm={project?.unitsPerMm ?? 39.37}
                 />
@@ -769,7 +791,7 @@ export function Bench() {
               {rearOpen && board && !project?.folder ? <section className="flex min-w-0 flex-1 flex-col border-l border-border bg-bg-elevated">
                 <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Inferior</h2>
                 {layerControls("rear")}
-                {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={rearLayers} appearance={appearance} layerAssignments={layerAssignments} linked linkedCamera={linkedCamera} pane="rear" onCameraSync={setLinkedCamera} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
+                {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={clean?DEFAULT_BOARD_LAYERS:rearLayers} appearance={clean?"technical":appearance} illuminate={illuminate&&!clean} flowSpans={flowSpans} routeFilter={routeFilter} onCopperPoint={capturePoint} layerAssignments={layerAssignments} linked linkedCamera={linkedCamera} pane="rear" onCameraSync={setLinkedCamera} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
               </section> : null}
               {!board && ready && !project?.folder && (project?.overlays.length ?? 0) === 0 && (project?.diagrams.length ?? 0) === 0 ? (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center">
@@ -808,7 +830,7 @@ export function Bench() {
                   <Button size="sm" onClick={() => setPaneChooser(paneChooser==="right"?null:"right")}>Elegir archivo</Button>
                 </div> : null}
                 {paneChooser==="right" ? <div className="max-h-36 overflow-auto border-b border-border bg-bg-elevated p-2">{project?.diagrams.map(d => <button key={d.id} className="block w-full p-2 text-left text-xs" onClick={() => {setRightDiagramId(d.id);setActiveDiagram(d.id);setPaneChooser(null)}}>{d.name}</button>)}</div> : null}
-                <div className="flex min-h-0 flex-1"><DiagramPane key={visibleRight.id} diagram={visibleRight} url={urls[visibleRight.id]} onClose={() => {if(splitDocuments&&visibleLeft)changeLayout("full",visibleLeft.id);else closeDocument()}} layout={diagramLayout} onLayoutChange={layout=>changeLayout(layout,visibleRight.id)}/></div>
+                <div className="flex min-h-0 flex-1"><DiagramPane key={visibleRight.id} linkedReference={selected?.name??""} linkedNet={selectedNet??""} linkLabels={schematicLabels} onLinkSelect={board&&diagramLayout==="split"&&!visibleLeft?selectFromSchematic:undefined} diagram={visibleRight} url={urls[visibleRight.id]} onClose={() => {if(splitDocuments&&visibleLeft)changeLayout("full",visibleLeft.id);else closeDocument()}} layout={diagramLayout} onLayoutChange={layout=>changeLayout(layout,visibleRight.id)}/></div>
               </div>
             ) : null}
           </div>
@@ -888,6 +910,7 @@ export function Bench() {
               <p className="text-sm text-muted">Pulsa una pieza en la placa o en la lista.</p>
             )}
 
+            {board&&selectedNet&&<SmartNetInspector board={board} net={selectedNet} onPin={index=>{capturePoint({kind:"pin",index});selectPin(index);}}/>}
             {selectedNet ? (
               <p className="text-sm">
                 Red <span className="font-medium">{selectedNet}</span>

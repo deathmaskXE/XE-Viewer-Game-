@@ -31,3 +31,11 @@ export function generatedViewRects(width:number,height:number,both:boolean):View
   const left=Math.max(1,Math.floor(w/2));
   return [{x:0,y:0,width:left,height:h},{x:left,y:0,width:Math.max(1,w-left),height:h}];
 }
+
+/** In opaque mode the opposite surface is never eligible, even for
+ * Red completa or a manually enabled layer. Reference drawings with a
+ * known display face are treated like that face, not a physical stack. */
+export function opaqueFaceLayerIds(plan:GeneratedPlan,filters:Set<string>,face:Side):Set<string>{
+  const allowed=generatedFaceLayerIds(plan,face==="both"?"exterior":face);
+  return new Set([...filters].filter(id=>allowed.has(id)));
+}

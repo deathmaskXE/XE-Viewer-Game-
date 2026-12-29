@@ -12,9 +12,10 @@ export const TRACE_COLORS: Record<LayerRole,string> = {top:"#ff252b",bottom:"#00
 export const MASK_TRACE_COLORS: Record<LayerRole,string> = {top:"#3f8255",bottom:"#3f8255",inner:"#527a5a",unknown:"#66866b",graphic:"#a5b7a2"};
 export const MASK_BODY_COLOR="#24583c";
 export const WIREFRAME_TRACE_COLORS:Record<LayerRole,string>={top:"#63bca0",bottom:"#63bca0",inner:"#a6caa8",unknown:"#8cbaac",graphic:"#bdc9c5"};
-export type CopperAppearance="mask"|"boardview"|"layers";
-export const COPPER_APPEARANCES=[["mask","PCB verde"],["boardview","Boardview transparente"],["layers","Colores por capa"]] as const;
-export const copperColor=(role:LayerRole,appearance:CopperAppearance="mask")=>appearance==="mask"?MASK_TRACE_COLORS[role]:appearance==="boardview"?WIREFRAME_TRACE_COLORS[role]:TRACE_COLORS[role];
+export const TECHNICAL_TRACE_COLORS:Record<LayerRole,string>={top:"#75858c",bottom:"#75858c",inner:"#9aabb0",unknown:"#84969d",graphic:"#778b92"};
+export type CopperAppearance="mask"|"boardview"|"layers"|"technical";
+export const COPPER_APPEARANCES=[["mask","PCB verde"],["boardview","Boardview transparente"],["technical","Vista técnica"],["layers","Colores por capa"]] as const;
+export const copperColor=(role:LayerRole,appearance:CopperAppearance="mask")=>appearance==="mask"?MASK_TRACE_COLORS[role]:appearance==="boardview"?WIREFRAME_TRACE_COLORS[role]:appearance==="technical"?TECHNICAL_TRACE_COLORS[role]:TRACE_COLORS[role];
 // Selection is a diagnostic overlay, not a change to the source.
 export const TRACE_SELECTED_FILL = "#006bff";
 export const TRACE_SELECTION_OUTLINE = "#102a56";

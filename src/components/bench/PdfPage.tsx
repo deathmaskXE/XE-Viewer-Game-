@@ -2,9 +2,10 @@ import {useEffect,useRef,useState} from "react";
 import type {PDFPageProxy,RenderTask} from "pdfjs-dist";
 import type {TextRegion} from "@/lib/bench/translation";
 import {fitPage,overviewScale,visiblePdfCrop,type PdfCrop,type Size} from "@/lib/bench/pdf-quality";
+import type {SchematicMatch} from "@/lib/bench/schematic-link";
 import {TextOverlay} from "./TextOverlay";
 
-export function PdfPage({sheet,zoom,pan,regions,dimensions,alt}:{sheet:PDFPageProxy;zoom:number;pan:{x:number;y:number};regions:TextRegion[];dimensions:Size;alt:string}){
+export function PdfPage({sheet,zoom,pan,regions,dimensions,alt,matches=[]}:{sheet:PDFPageProxy;zoom:number;pan:{x:number;y:number};regions:TextRegion[];dimensions:Size;alt:string;matches?:SchematicMatch[]}){
   const area=useRef<HTMLDivElement>(null);
   const overview=useRef<HTMLCanvasElement>(null);
   const detail=useRef<HTMLCanvasElement>(null);
@@ -59,10 +60,11 @@ export function PdfPage({sheet,zoom,pan,regions,dimensions,alt}:{sheet:PDFPagePr
   },[sheet,ready,size.width,size.height,scale,pan.x,pan.y]);
   const percent=(n:number,total:number)=>n/total*100+"%";
   return <div ref={area} className="pointer-events-none absolute inset-0" aria-label={alt}>
-    <div className="absolute overflow-hidden bg-white" style={{width:page.width*scale,height:page.height*scale,left:"50%",top:"50%",transform:`translate(-50%, -50%) translate(${pan.x}px, ${pan.y}px)`,containerType:"inline-size"}}>
+    <div data-schematic-page className="absolute overflow-hidden bg-white" style={{width:page.width*scale,height:page.height*scale,left:"50%",top:"50%",transform:`translate(-50%, -50%) translate(${pan.x}px, ${pan.y}px)`,containerType:"inline-size"}}>
       <canvas ref={overview} data-pdf-quality="overview-4k" className="absolute inset-0 h-full w-full" style={{visibility:ready?"visible":"hidden"}} />
       <canvas ref={detail} data-pdf-quality="detail" className="absolute" style={crop?{left:percent(crop.x,page.width),top:percent(crop.y,page.height),width:percent(crop.width,page.width),height:percent(crop.height,page.height)}:{display:"none"}} />
       <TextOverlay regions={regions} {...dimensions}/>
+      {matches.map((m,i)=><div key={i} title={m.text} className="pointer-events-none absolute rounded-sm border-2 border-blue-600 bg-blue-400/30" style={{left:percent(m.x,1),top:percent(m.y,1),width:percent(m.width,1),height:percent(m.height,1),minWidth:4,minHeight:4,boxShadow:"0 0 0 2px rgba(0,107,255,.15)"}}/>)}
     </div>
     {!ready&&<p className="absolute top-3 left-3 rounded bg-bg-elevated px-3 py-2 text-sm text-fg">{error||"Preparando página 4K…"}</p>}
   </div>;

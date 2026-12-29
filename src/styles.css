@@ -237,3 +237,5 @@ nav { padding-bottom: env(safe-area-inset-bottom); }
 /* Four workspaces remain accessible in a narrow window. */
 .xe-brand-compact .xe-brand-tabs { flex-wrap:wrap; max-width:100%; }
 @media(max-width: 530px){ .xe-brand-compact .xe-viewer-tab { flex:1 1 42%; font-size:12px!important; min-width:0; padding-inline:6px; } .xe-brand-compact .xe-brand-tabs{width:100%;} }
+
+.xe-workspace-black canvas.xe-flow-overlay{background-color:transparent!important;}

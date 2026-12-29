@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { AssetResolver } from "@/lib/board/protected3d";
 import type { Board } from "@/lib/board/types";
+import { buildFlowSpans,pulseRanges } from "@/lib/board/diagnostic-route";
 import { boardPointToWorld, netGeometry, type SurfaceSelection } from "@/lib/board/route3d";
 import { layerRole, TRACE_COLORS, TRACE_SELECTED_FILL, TRACE_SELECTION_OUTLINE, traceOutlineMeters } from "@/lib/board/layers";
 
@@ -97,4 +98,33 @@ export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean
     vias.forEach((v,i)=>{const a=point(v.x,v.y,v.layers![0]),b=point(v.x,v.y,v.layers![1]);const r=Math.max((v.diameter??0)/board.unitsPerMm/2000,.00007);dummy.position.copy(a).add(b).multiplyScalar(.5);dummy.rotation.set(0,0,0);dummy.scale.set(r,Math.max(Math.abs(a.y-b.y),.00005),r);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});mesh.renderOrder=13;mesh.computeBoundingSphere();group.add(mesh);
   }
   return group;
+}
+
+/** Visual pulses on the original KiCad geometry, not an electrical simulation. */
+export function makeSignalFlow(board:Board,net:string,layers:Set<string>,xray:boolean,selection:SurfaceSelection|null){
+  const spans=buildFlowSpans(board,net,selection).filter(span=>{
+    const l=board.segments[span.index]?.layer;
+    return Boolean(l&&layers.has(l)&&Object.hasOwn(board.copperHeightsMm??{},l)&&(xray||l==="F.Cu"||l==="B.Cu"));
+  });
+  const root=new THREE.Group();root.name="XE Signal Flow";
+  const capacity=Math.max(1,spans.reduce((n,s)=>n+Math.ceil(s.length/14)+2,0));
+  const geometry=new THREE.BoxGeometry(1,1,1);
+  const core=new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:0x58ff69,depthWrite:false,depthTest:!xray,toneMapped:false}),capacity);
+  const glow=new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:0x39ff82,transparent:true,opacity:.3,depthWrite:false,depthTest:!xray,toneMapped:false}),capacity);
+  core.renderOrder=33;glow.renderOrder=32;core.frustumCulled=glow.frustumCulled=false;root.add(glow,core);
+  const dummy=new THREE.Object3D(),axis=new THREE.Vector3(0,0,1);
+  function tick(seconds:number){let count=0;
+    for(const span of spans){const s=board.segments[span.index],l=s.layer!;
+      const a=new THREE.Vector3(...boardPointToWorld(board,{x:s.x1,y:s.y1},l)),b=new THREE.Vector3(...boardPointToWorld(board,{x:s.x2,y:s.y2},l)),dir=b.clone().sub(a),length=dir.length();
+      const width=Math.max(.000075,(s.width??0)/board.unitsPerMm/1000),offset=l==="B.Cu"?-.00009:.00009;
+      dummy.quaternion.setFromUnitVectors(axis,dir.clone().normalize());
+      for(const [lo,hi] of pulseRanges(span,seconds)){
+        dummy.position.copy(a).addScaledVector(dir,(lo+hi)/2);dummy.position.y+=offset;
+        dummy.scale.set(width*1.8,.000025,Math.max(.000001,length*(hi-lo)));dummy.updateMatrix();glow.setMatrixAt(count,dummy.matrix);
+        dummy.scale.x=width*.72;dummy.updateMatrix();core.setMatrixAt(count++,dummy.matrix);
+      }
+    }
+    core.count=glow.count=count;core.instanceMatrix.needsUpdate=glow.instanceMatrix.needsUpdate=true;
+  }
+  tick(0);return {root,tick};
 }

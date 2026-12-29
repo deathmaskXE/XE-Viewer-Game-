@@ -29,7 +29,7 @@ async function recognizeImage(image: Blob | string, language: LanguageCode, stat
     },
   });
   try {
-    const result = await worker.recognize(image);
+    const result = await worker.recognize(image,{}, {blocks:true,text:true});
     const data = result.data as typeof result.data & { blocks?: Array<{ paragraphs?: Array<{ lines?: Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number } }> }> }> };
     const regions = (data.blocks ?? []).flatMap((block) => (block.paragraphs ?? []).flatMap((paragraph) => paragraph.lines ?? []))
       .filter((line) => line.text.trim().length > 1)

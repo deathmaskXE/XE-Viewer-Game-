@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
+import {opaqueFaceLayerIds} from "../../lib/board/generated-view.ts";
+import {pulseRanges,type FlowSpan} from "../../lib/board/diagnostic-route.ts";
 import type {Side} from "../../lib/board/types.ts";
 import type {XeGlbSource} from "../../lib/board/generated-glb.ts";
 import type {GeneratedPlan,GeneratedSelection,Primitive,GeneratedZone} from "../../lib/board/generated-pcb.ts";
@@ -30,29 +32,24 @@ function createPrimitiveGroups(items:Primitive[],selected=false,xray=true){
     mesh.name=(sample.kind==="part"?"Cuerpos aproximados":sample.kind==="pin"?"Pads":sample.kind==="nail"?"Vías/puntos": "Pistas")+" · "+sample.layerIds.join(", ");
     mesh.userData={kind:sample.kind,layerIds:sample.layerIds,componentClass:sample.componentClass,partSide:sample.partSide};
     const outline=selected&&sample.kind!=="part"?new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:black,toneMapped:false,transparent:xray,depthTest:!xray,depthWrite:false}),group.length):null;
-    const joins=selected&&sample.kind==="trace"?new THREE.InstancedMesh(cylinder(),material,group.length*2):null;
+    const joins=sample.kind==="trace"?new THREE.InstancedMesh(cylinder(),material,group.length*2):null;
     const joinOutline=joins&&outline?new THREE.InstancedMesh(joins.geometry,outline.material,group.length*2):null;
     group.forEach((p,i)=>{
       dummy.position.set(...p.center);dummy.rotation.set(0,p.angle,0);dummy.scale.set(...p.size);
       if(selected){
-        // A small visual minimum keeps narrow copper and pads visible without
-        // changing the underlying model, which is exported separately.
-        if(p.kind==="trace")dummy.scale.z=Math.max(.14,dummy.scale.z);
-        else if(p.kind==="pin"||p.kind==="nail"){dummy.scale.x=Math.max(.22,dummy.scale.x);dummy.scale.z=Math.max(.22,dummy.scale.z);}
+        // Preserve the exact recorded track width; only pad visibility gets a minimum.
+        if(p.kind==="pin"||p.kind==="nail"){dummy.scale.x=Math.max(.22,dummy.scale.x);dummy.scale.z=Math.max(.22,dummy.scale.z);}
         dummy.scale.y+=.014;
       }
       dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
-      if(outline){
-        const edge=Math.min(.035,Math.min(dummy.scale.x,dummy.scale.z)*.15);
-        const width=dummy.scale.z,height=dummy.scale.y;
-        dummy.scale.x+=edge*2;dummy.scale.z+=edge*2;dummy.updateMatrix();outline.setMatrixAt(i,dummy.matrix);
-        if(joins&&joinOutline){
-          const dx=Math.cos(p.angle)*p.size[0]/2,dz=-Math.sin(p.angle)*p.size[0]/2;
-          for(let j=0;j<2;j++){
-            const sign=j===0?-1:1;dummy.position.set(p.center[0]+sign*dx,p.center[1],p.center[2]+sign*dz);dummy.rotation.set(0,0,0);
-            dummy.scale.set(width,height,width);dummy.updateMatrix();joins.setMatrixAt(i*2+j,dummy.matrix);
-            dummy.scale.set(width+edge*2,height,width+edge*2);dummy.updateMatrix();joinOutline.setMatrixAt(i*2+j,dummy.matrix);
-          }
+      const width=dummy.scale.z,height=dummy.scale.y,edge=Math.min(.035,Math.min(dummy.scale.x,dummy.scale.z)*.15);
+      if(outline){dummy.scale.x+=edge*2;dummy.scale.z+=edge*2;dummy.updateMatrix();outline.setMatrixAt(i,dummy.matrix);}
+      if(joins){
+        const dx=Math.cos(p.angle)*p.size[0]/2,dz=-Math.sin(p.angle)*p.size[0]/2;
+        for(let j=0;j<2;j++){
+          const sign=j===0?-1:1;dummy.position.set(p.center[0]+sign*dx,p.center[1],p.center[2]+sign*dz);dummy.rotation.set(0,0,0);
+          dummy.scale.set(width,height,width);dummy.updateMatrix();joins.setMatrixAt(i*2+j,dummy.matrix);
+          if(joinOutline){dummy.scale.set(width+edge*2,height,width+edge*2);dummy.updateMatrix();joinOutline.setMatrixAt(i*2+j,dummy.matrix);}
         }
       }
     });
@@ -60,7 +57,8 @@ function createPrimitiveGroups(items:Primitive[],selected=false,xray=true){
     const span=sample.kind==="nail"&&sample.layerIds.length>1;
     if(outline){outline.computeBoundingSphere();outline.renderOrder=20;outline.name="Contorno selección";result.push({object:outline,layerIds:sample.layerIds,part:false,span});}
     result.push({object:mesh,layerIds:sample.layerIds,part:sample.kind==="part",partSide:sample.partSide,span,items:group});
-    if(joins&&joinOutline){for(const [object,order,name] of [[joinOutline,20,"Contorno de unión"],[joins,21,"Uniones visuales"]] as const){object.name=name;object.renderOrder=order;object.computeBoundingSphere();result.push({object,layerIds:sample.layerIds,part:false,span:false});}}
+    if(joinOutline){joinOutline.name="Contorno de unión";joinOutline.renderOrder=20;joinOutline.computeBoundingSphere();result.push({object:joinOutline,layerIds:sample.layerIds,part:false,span:false});}
+    if(joins){joins.name="Uniones redondeadas · "+sample.layerIds.join(", ");joins.userData={kind:"trace",layerIds:sample.layerIds};joins.renderOrder=selected?21:3;joins.computeBoundingSphere();result.push({object:joins,layerIds:sample.layerIds,part:false,span:false,items:group.flatMap(p=>[p,p])});}
   }
   return result;
 }
@@ -131,11 +129,12 @@ export function createGeneratedModel(plan:GeneratedPlan):Model3D{
   return {root,body,groups,preview,outlines,appearance:"mask"};
 }
 export function applyModelVisibility(model:Model3D,plan:GeneratedPlan,layers:Set<string>,xray:boolean,components:boolean,face:Side="both",appearance:CopperAppearance="mask"){
-  const visibleIds=new Set(plan.layers.filter(l=>layers.has(l.id)&&(xray||l.role==="top"||l.role==="bottom"||l.role==="unknown"&&(l.referenceSide==="top"||l.referenceSide==="bottom"))).map(l=>l.id));
-  const wire=appearance==="boardview";
-  model.appearance=appearance;model.preview.visible=wire;model.body.visible=!wire;
-  if(model.body.material.transparent!==(xray||wire)){model.body.material.transparent=xray||wire;model.body.material.needsUpdate=true;}
-  model.body.material.opacity=xray?.46:1;model.body.material.depthWrite=!xray&&!wire;
+  const visibleIds=xray?new Set(layers):opaqueFaceLayerIds(plan,layers,face);
+  const wire=appearance==="boardview",technical=appearance==="technical",noBody=wire||technical;
+  model.appearance=appearance;model.preview.visible=noBody;model.body.visible=!noBody;
+  const border=model.preview.children[0] as THREE.LineSegments<THREE.BufferGeometry,THREE.LineBasicMaterial>;border.material.color.set(technical?"#809399":"#b3c8c7");
+  if(model.body.material.transparent!==(xray||noBody)){model.body.material.transparent=xray||noBody;model.body.material.needsUpdate=true;}
+  model.body.material.opacity=xray?.46:1;model.body.material.depthWrite=!xray&&!noBody;
   model.body.renderOrder=xray?1:0;
   const roles=new Map(plan.layers.map(l=>[l.id,l.role]));
   for(const g of model.groups){
@@ -146,6 +145,7 @@ export function applyModelVisibility(model:Model3D,plan:GeneratedPlan,layers:Set
       const material=(g.object as THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>).material;
       if(material.transparent!==wire){material.transparent=wire;material.needsUpdate=true;}
       material.opacity=wire?0:1;material.depthWrite=!wire;
+      if(g.items?.length)material.color.set(technical?(g.part?(g.items[0].finish==="metal"?"#aab5b5":"#788a94"):"#bba677"):g.items[0].color);
     }
     if(g.object.userData.kind==="trace"||g.object.userData.kind==="zone"){
       const role=roles.get(g.layerIds[0]);if(role)(g.object as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.color.set(copperColor(role,appearance));
@@ -154,12 +154,13 @@ export function applyModelVisibility(model:Model3D,plan:GeneratedPlan,layers:Set
   for(const g of model.outlines)g.object.visible=wire&&(g.kind==="part"?components&&(face==="both"||g.partSide===face||g.partSide==="both"):(!g.span||xray)&&g.layerIds.some(id=>visibleIds.has(id)));
   return visibleIds;
 }
-export function createGeneratedHighlight(plan:GeneratedPlan,net:string,selection:GeneratedSelection|null,layers:Set<string>,xray:boolean,components:boolean,complete=true,face:Side="both",scope?:Set<string>){
+export function createGeneratedHighlight(plan:GeneratedPlan,net:string,selection:GeneratedSelection|null,layers:Set<string>,xray:boolean,components:boolean,complete=true,face:Side="both",scope?:Set<string>,route?:{segments:Set<number>;vias:Set<number>;points:GeneratedSelection[]}){
   const root=new THREE.Group();root.name="Red seleccionada · azul";
-  const include=(p:Primitive|GeneratedZone)=>Boolean((net&&p.net===net)||(selection&&p.kind===selection.kind&&p.index===selection.index));
-  // Complete selection is a diagnostic overlay independent of the laminate's
-  // X-ray/visibility state. No filter can silently truncate a selected net.
-  const diagnostic=complete||xray;
+  const include=(p:Primitive|GeneratedZone)=>route?(p.kind==="trace"?route.segments.has(p.index):p.kind==="nail"?route.vias.has(p.index)||route.points.some(q=>q.kind===p.kind&&q.index===p.index):route.points.some(q=>q.kind===p.kind&&q.index===p.index)):Boolean((net&&p.net===net)||(selection&&p.kind===selection.kind&&p.index===selection.index));
+  if(!xray)scope=opaqueFaceLayerIds(plan,scope??new Set(plan.layers.map(l=>l.id)),face);
+  // Complete selection ignores normal same-face layer filters but never bypasses
+  // the opaque face/X-ray boundary.
+  const diagnostic=xray;
   const items=plan.primitives.filter(p=>include(p)&&(p.kind==="part"?components&&((complete&&!scope)||face==="both"||p.partSide===face||p.partSide==="both"):((!scope||p.layerIds.some(id=>scope.has(id)))&&(complete||p.layerIds.some(id=>layers.has(id)))))&&(!(p.kind==="nail"&&p.layerIds.length>1)||diagnostic));
   const groups=[...createPrimitiveGroups(items,true,diagnostic),...createZoneGroups(plan,plan.zones.filter(z=>include(z)&&(!scope||scope.has(z.layerId))&&(complete||layers.has(z.layerId))),true,diagnostic)];
   for(const g of groups)root.add(g.object);
@@ -186,7 +187,7 @@ export function pickGenerated(model:Model3D,ray:THREE.Raycaster,highlight?:THREE
   const candidates=model.groups.filter(g=>g.object.visible);
   const byObject=new Map(candidates.map(g=>[g.object,g]));
   const hits=ray.intersectObjects(candidates.map(g=>g.object),false);
-  if(model.appearance==="boardview")hits.sort((a,b)=>Number(byObject.get(a.object)?.part??false)-Number(byObject.get(b.object)?.part??false)||a.distance-b.distance);
+  if(model.appearance==="boardview"||model.appearance==="technical")hits.sort((a,b)=>Number(byObject.get(a.object)?.part??false)-Number(byObject.get(b.object)?.part??false)||a.distance-b.distance);
   const bodyDistance=model.body.material.transparent?Infinity:ray.intersectObject(model.body,false)[0]?.distance??Infinity;
   for(const hit of hits){
     if(hit.distance>bodyDistance+.045)continue;
@@ -214,13 +215,13 @@ export async function exportGenerated(model:Model3D,source?:XeGlbSource):Promise
   if(source)exported.userData.xeBoardview=source;
   exported.traverse(o=>{o.visible=true;});
   const restored:THREE.Material[]=[];
-  if(model.appearance==="boardview"){
+  if(model.appearance==="boardview"||model.appearance==="technical"){
     const layers=model.root.userData.layerStack as GeneratedPlan["layers"];
     const roles=new Map(layers.map(l=>[l.id,l.role]));
     exported.traverse(o=>{
       if(!(o instanceof THREE.Mesh||o instanceof THREE.LineSegments)||Array.isArray(o.material))return;
       if(["part","pin","nail"].includes(o.userData.kind)){
-        o.material=o.material.clone();o.material.transparent=false;o.material.opacity=1;o.material.depthWrite=true;restored.push(o.material);
+        o.material=o.material.clone();o.material.transparent=false;o.material.opacity=1;o.material.depthWrite=true;const original=model.groups.find(g=>g.object.name===o.name&&g.object.userData.kind===o.userData.kind&&g.items?.length)?.items?.[0]?.color;if(original&&(o.material as THREE.MeshStandardMaterial).color)(o.material as THREE.MeshStandardMaterial).color.set(original);restored.push(o.material);
       }else if(o.userData.kind==="trace"||o.userData.kind==="zone"){
         const role=roles.get(o.userData.layerIds?.[0]);if(!role)return;
         const mat=(o.material as THREE.MeshBasicMaterial).clone();mat.color.set(copperColor(role,"mask"));o.material=mat;restored.push(mat);
@@ -234,4 +235,19 @@ export async function exportGenerated(model:Model3D,source?:XeGlbSource):Promise
     if(!(result instanceof ArrayBuffer))throw Error("No se pudo generar el archivo GLB.");
     return result;
   }finally{restored.forEach(m=>m.dispose());body.material.dispose();exported.traverse(o=>{if(o instanceof THREE.InstancedMesh)o.dispose();});}
+}
+
+
+export type GeneratedFlow={root:THREE.Group;tick:(seconds:number)=>void};
+export function createGeneratedFlow(plan:GeneratedPlan,spans:FlowSpan[],visible:Set<string>,face:Side,xray:boolean):GeneratedFlow{
+  const byIndex=new Map(spans.map(s=>[s.index,s]));
+  const records=plan.primitives.flatMap(p=>p.kind==="trace"&&p.layerIds.some(id=>visible.has(id))&&byIndex.has(p.index)?[{p,span:byIndex.get(p.index)!}]:[]);
+  const root=new THREE.Group();root.name="XE Signal Flow · animación visual";
+  const cap=Math.max(1,records.reduce((n,{span})=>n+Math.ceil(span.length/14)+2,0));
+  const geometry=new THREE.BoxGeometry(1,1,1),glow=new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:"#39ff82",transparent:true,opacity:.32,depthWrite:false,depthTest:!xray,toneMapped:false}),cap),core=new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:"#58ff69",depthTest:!xray,depthWrite:false,toneMapped:false}),cap);
+  core.frustumCulled=glow.frustumCulled=false;core.renderOrder=33;glow.renderOrder=32;root.add(glow,core);
+  const obj=new THREE.Object3D(),rear=face==="bottom";
+  const tick=(seconds:number)=>{let count=0;for(const {p,span} of records){for(const [a,b] of pulseRanges(span,seconds)){const t=(a+b)/2-.5;obj.position.set(p.center[0]+Math.cos(p.angle)*p.size[0]*t,p.center[1]+(rear?-1:1)*(.04+p.size[1]/2),p.center[2]-Math.sin(p.angle)*p.size[0]*t);obj.rotation.set(0,p.angle,0);const w=Math.max(.11,p.size[2]);obj.scale.set(Math.max(.001,p.size[0]*(b-a)),.025,w*1.9);obj.updateMatrix();glow.setMatrixAt(count,obj.matrix);obj.scale.z=w*.72;obj.updateMatrix();core.setMatrixAt(count++,obj.matrix);}}
+    core.count=glow.count=count;core.instanceMatrix.needsUpdate=glow.instanceMatrix.needsUpdate=true;};
+  tick(0);return {root,tick};
 }

@@ -10,7 +10,7 @@ import { parseKicad } from "@/lib/board/kicad";
 import type { Board } from "@/lib/board/types";
 import { netGeometry, pickSurfaceCopper, type SurfaceSelection } from "@/lib/board/route3d";
 import { layerRole, TRACE_COLORS } from "@/lib/board/layers";
-import { prepareBoardSkin, makeRoute } from "./pcb3d-geometry";
+import { prepareBoardSkin, makeRoute, makeSignalFlow } from "./pcb3d-geometry";
 import type { AssetResolver,AssetHandle } from "@/lib/board/protected3d";
 
 const ROOT = import.meta.env.BASE_URL + "models/xbox1914/";
@@ -21,7 +21,7 @@ export const PCB_1914 = [
 ] as const;
 export type Pcb1914 = typeof PCB_1914[number];
 const referencePattern = /^[A-Za-z]+\??[0-9]+[A-Za-z0-9_.-]*$/;
-type Actions = { view: (v: "top" | "bottom" | "iso") => void; zoom: (v:number) => void; select: (ref:string, focus?:boolean) => void; components: (show:boolean)=>void; route:(board:Board|null,net:string,layers:Set<string>,xray:boolean,selection:SurfaceSelection|null)=>void; };
+type Actions = { view: (v: "top" | "bottom" | "iso") => void; zoom: (v:number) => void; select: (ref:string, focus?:boolean) => void; components: (show:boolean)=>void; route:(board:Board|null,net:string,layers:Set<string>,xray:boolean,selection:SurfaceSelection|null,illuminate:boolean,flow:boolean)=>void; };
 function releaseModel(scene: THREE.Object3D) {
   const geometries = new Set<THREE.BufferGeometry>(), materials = new Set<THREE.Material>(), textures = new Set<THREE.Texture>();
   scene.traverse(o => {
@@ -75,14 +75,15 @@ export default function Pcb3D({onBoard,resolveAsset,onLock,onGeneratedGlb}: {onG
   const [activeCopper,setActiveCopper]=useState<SurfaceSelection|null>(null);
   const [netQuery,setNetQuery]=useState("");
   const [xray,setXray]=useState(true);
+  const [illuminate,setIlluminate]=useState(true),[flow,setFlow]=useState(false);
   const [layerFilters,setLayerFilters]=useState<Set<string>>(new Set(["F.Cu","B.Cu","In1.Cu","In2.Cu"]));
   const [skinReady,setSkinReady]=useState(false);
   const boardRef=useRef(board);boardRef.current=board;
   const alignedRef=useRef(false);
   const [aligned,setAligned]=useState(false);
   const chooseNet=(value:string)=>{setActiveCopper(null);setNet(value);};
-  const routeState=useRef({board,net,layerFilters,xray,activeCopper});routeState.current={board,net,layerFilters,xray,activeCopper};
-  useEffect(()=>{if(!loading)actions.current?.route(board,net,layerFilters,xray,activeCopper);},[board,net,layerFilters,xray,activeCopper,loading,skinReady]);
+  const routeState=useRef({board,net,layerFilters,xray,activeCopper,illuminate,flow});routeState.current={board,net,layerFilters,xray,activeCopper,illuminate,flow};
+  useEffect(()=>{if(!loading)actions.current?.route(board,net,layerFilters,xray,activeCopper,illuminate,flow);},[board,net,layerFilters,xray,activeCopper,loading,skinReady,illuminate,flow]);
   const host = useRef<HTMLDivElement>(null);
   const picker=useRef<HTMLInputElement>(null);
   const actions=useRef<Actions|null>(null);
@@ -112,17 +113,18 @@ export default function Pcb3D({onBoard,resolveAsset,onLock,onGeneratedGlb}: {onG
     const assetAbort=new AbortController();let modelAsset:AssetHandle|null=null;
     let stopped=false,frame=0,model:THREE.Object3D|null=null,bounds:THREE.Box3|null=null,radius=1, highlight:THREE.BoxHelper|null=null;
     const componentMap=new Map<string,THREE.Object3D>();
-    let skin:Awaited<ReturnType<typeof prepareBoardSkin>>|null=null,route:THREE.Group|null=null;
+    let skin:Awaited<ReturnType<typeof prepareBoardSkin>>|null=null,route:THREE.Group|null=null,signalFlow:ReturnType<typeof makeSignalFlow>|null=null;
     const checkAlignment=(b:Board)=>{
       let matched=0,checked=0;
       for(const p of b.parts){const o=componentMap.get(p.name);if(!o||!p.center)continue;checked++;const pos=o.getWorldPosition(new THREE.Vector3());if(Math.hypot(pos.x-p.center.x/b.unitsPerMm/1000,pos.z+p.center.y/b.unitsPerMm/1000)<.00012)matched++;}
       return checked>=3&&matched/checked>=.7;
     };
-    const updateRoute=(b:Board|null,net:string,layers:Set<string>,xray:boolean,selection:SurfaceSelection|null)=>{
+    const updateRoute=(b:Board|null,net:string,layers:Set<string>,xray:boolean,selection:SurfaceSelection|null,illuminate:boolean,flow:boolean)=>{
+      if(signalFlow){scene.remove(signalFlow.root);releaseModel(signalFlow.root);signalFlow=null;}
       if(route){scene.remove(route);releaseModel(route);route=null;}
       alignedRef.current=!!b&&!!model&&!local&&!!skin&&!!b.copperHeightsMm&&checkAlignment(b);
       setAligned(alignedRef.current);skin?.xray(alignedRef.current&&xray);
-      if(alignedRef.current&&b&&(net||selection)){route=makeRoute(b,net,layers,xray,selection);scene.add(route);}
+      if(alignedRef.current&&b&&(net||selection)){if(illuminate){route=makeRoute(b,net,layers,xray,selection);scene.add(route);}if(flow){signalFlow=makeSignalFlow(b,net,layers,xray,selection);scene.add(signalFlow.root);}}
       dirty=true;
     };
     const resize=()=>{const w=el.clientWidth,h=el.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();dirty=true;};
@@ -193,7 +195,7 @@ export default function Pcb3D({onBoard,resolveAsset,onLock,onGeneratedGlb}: {onG
         void prepareBoardSkin(model,new Set(componentMap.values()),ROOT,entry.file,resolveAsset,assetAbort.signal).then(result=>{
           if(stopped){releaseModel(result.skin);return;}
           skin=result;scene.add(skin.skin);setSkinReady(true);
-          const r=routeState.current;updateRoute(r.board,r.net,r.layerFilters,r.xray,r.activeCopper);
+          const r=routeState.current;updateRoute(r.board,r.net,r.layerFilters,r.xray,r.activeCopper,r.illuminate,r.flow);
         }).catch(()=>{if(!stopped)setStatus("Superficies no disponibles");}).finally(()=>{if(!stopped)setLoading(false);});
       }
       bounds=new THREE.Box3().setFromObject(model);
@@ -203,8 +205,8 @@ export default function Pcb3D({onBoard,resolveAsset,onLock,onGeneratedGlb}: {onG
       fit("iso");dirty=true;if(local)setLoading(false);
     },p=>{if(!stopped&&p.total)setStatus(Math.round(p.loaded/p.total*100)+"%");},e=>{asset.release();modelAsset=null;loadError(e);});
     }).catch(loadError);
-    const animate=()=>{if(stopped)return;frame=requestAnimationFrame(animate);const moved=controls.update();if(moved||dirty){renderer.render(scene,camera);dirty=false;}};animate();
-    return ()=>{stopped=true;assetAbort.abort();modelAsset?.release();cancelAnimationFrame(frame);observer.disconnect();controls.dispose();renderer.domElement.removeEventListener("pointerdown",down);renderer.domElement.removeEventListener("pointerup",up);if(highlight){highlight.geometry.dispose();(highlight.material as THREE.Material).dispose();}if(route)releaseModel(route);if(skin)releaseModel(skin.skin);if(model)releaseModel(model);env.dispose();renderer.dispose();renderer.domElement.remove();actions.current=null;};
+    let lastFlow=0;const animate=()=>{if(stopped)return;frame=requestAnimationFrame(animate);const now=performance.now();if(signalFlow&&now-lastFlow>32){signalFlow.tick(now/1000);lastFlow=now;dirty=true;}const moved=controls.update();if(moved||dirty){renderer.render(scene,camera);dirty=false;}};animate();
+    return ()=>{stopped=true;assetAbort.abort();modelAsset?.release();cancelAnimationFrame(frame);observer.disconnect();controls.dispose();renderer.domElement.removeEventListener("pointerdown",down);renderer.domElement.removeEventListener("pointerup",up);if(highlight){highlight.geometry.dispose();(highlight.material as THREE.Material).dispose();}if(route)releaseModel(route);if(signalFlow)releaseModel(signalFlow.root);if(skin)releaseModel(skin.skin);if(model)releaseModel(model);env.dispose();renderer.dispose();renderer.domElement.remove();actions.current=null;};
   },[entry,local,resolveAsset]);
   const component=board?.parts.find(p=>p.name===selected);
   const pins=component&&board?board.pins.filter(p=>p.part===board.parts.indexOf(component)):[];
@@ -231,6 +233,7 @@ export default function Pcb3D({onBoard,resolveAsset,onLock,onGeneratedGlb}: {onG
           <Button size="sm" variant="quiet" aria-label="Alejar" disabled={loading||!!error} onClick={()=>actions.current?.zoom(1.33)}><ZoomOut className="size-4"/></Button>
           <Button size="sm" variant="quiet" disabled={loading||!refs.length} aria-pressed={showComponents} onClick={()=>{actions.current?.components(!showComponents);setShowComponents(!showComponents);}}>{showComponents?"Ocultar componentes":"Mostrar componentes"}</Button>
           {!local&&<Button size="sm" variant={xray?"primary":"quiet"} disabled={!diagnostic} aria-pressed={xray} onClick={()=>setXray(v=>!v)}>Rayos X</Button>}
+          {!local&&<><Button size="sm" variant={illuminate?"primary":"quiet"} disabled={!diagnostic} aria-pressed={illuminate} onClick={()=>setIlluminate(v=>!v)}>Red azul</Button><Button size="sm" variant={flow?"primary":"quiet"} disabled={!diagnostic} aria-pressed={flow} onClick={()=>setFlow(v=>!v)}>Signal Flow</Button></>}
           <Button size="sm" variant="quiet" aria-label="Pantalla completa" onClick={()=>{if(document.fullscreenElement)void document.exitFullscreen();else void host.current?.parentElement?.requestFullscreen();}}><Maximize2 className="size-4"/></Button>
         </div>
         <div ref={host} className="min-h-0 flex-1 bg-[#101820]"/>
@@ -249,7 +252,7 @@ export default function Pcb3D({onBoard,resolveAsset,onLock,onGeneratedGlb}: {onG
           <input className="w-full rounded border border-border bg-bg p-2 text-xs" aria-label="Buscar red" placeholder="Buscar señal, GND, VCC…" value={netQuery} onChange={e=>setNetQuery(e.target.value)} />
           <select aria-label="Seleccionar red" className="w-full rounded border border-border bg-bg p-2 text-xs" disabled={!diagnostic} value={net} onChange={e=>chooseNet(e.target.value)}><option value="">Selecciona una red</option>{net&&!net.toLowerCase().includes(netQuery.toLowerCase())&&<option value={net}>{net}</option>}{networks.filter(n=>n.toLowerCase().includes(netQuery.toLowerCase())).map(n=><option key={n} value={n}>{n}</option>)}</select>
           <div className="grid grid-cols-2 gap-1">{(board?.copperStack??[]).map(l=><button key={l} aria-pressed={layerFilters.has(l)} onClick={()=>setLayerFilters(prev=>{const next=new Set(prev);if(next.has(l))next.delete(l);else next.add(l);return next;})} className={"flex items-center gap-1 rounded border px-2 py-1 text-xs "+(layerFilters.has(l)?"border-border bg-bg":"border-transparent opacity-40")}><span className="size-2 rounded-full" style={{background:TRACE_COLORS[layerRole(board!,l)]}}/>{l} {board?.layerAliases?.[l]||({ "F.Cu":"TOP","B.Cu":"BOTTOM"} as Record<string,string>)[l]}</button>)}</div>
-          {geometry&&<div className="rounded border border-cyan-400/25 bg-cyan-400/5 p-2"><p className="break-all font-mono text-xs text-blue-300">{net||"Elemento sin red identificada"}</p><p className="mt-1 text-xs text-muted">{geometry.segments.length} tramos · {geometry.vias.length} vías · {geometry.pins.length} pads · {geometry.zones.length} zonas</p><p className="mt-1 text-[11px] text-muted">Azul: selección. Zonas: contorno de cobre registrado. Rayos X muestra las capas ocultas.</p></div>}
+          {geometry&&<div className="rounded border border-cyan-400/25 bg-cyan-400/5 p-2"><p className="break-all font-mono text-xs text-blue-300">{net||"Elemento sin red identificada"}</p><p className="mt-1 text-xs text-muted">{geometry.segments.length} tramos · {geometry.vias.length} vías · {geometry.pins.length} pads · {geometry.zones.length} zonas</p><p className="mt-1 text-[11px] text-muted">Azul: selección. Zonas: contorno de cobre registrado. Rayos X muestra las capas ocultas. Signal Flow: animación de la geometría registrada, no corriente medida.</p></div>}
         </div>}
         <div className="border-b border-border p-3"><label className="flex items-center gap-2 rounded-md border border-border bg-bg px-2 py-2"><Search className="size-4 text-muted"/><input className="min-w-0 flex-1 bg-transparent text-sm outline-none" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Buscar referencia…" aria-label="Buscar componente 3D"/></label>
           <div className="mt-2 flex max-h-36 flex-wrap gap-1 overflow-auto">{(board?[...new Set([...refs,...board.parts.map(p=>p.name)])].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})):refs).filter(r=>r.toLowerCase().includes(query.toLowerCase())).map(r=><button key={r} type="button" className={"rounded border px-2 py-1 font-mono text-xs "+(r===selected?"border-cyan-300 bg-cyan-400/20 text-cyan-100":"border-border bg-bg hover:border-cyan-400")} onClick={()=>actions.current?.select(r,true)}>{r}</button>)}</div>

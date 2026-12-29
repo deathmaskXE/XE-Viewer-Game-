@@ -3,6 +3,9 @@ import { Languages, LocateFixed, Minus, Plus, X, Columns2, Maximize2 } from "luc
 import { Button } from "@/components/ui/button";
 import { PsdViewer } from "@/components/bench/PsdViewer";
 import { FittedImage } from "./FittedImage";
+import {pdfTextBoxes,matchBoxes,knownLabelAt,type SchematicMatch,type SchematicBox} from "@/lib/bench/schematic-link";
+import {fitPage} from "@/lib/bench/pdf-quality";
+import {readImageText} from "@/lib/bench/translation";
 import { PdfPage } from "./PdfPage";
 import type { PDFDocumentProxy, PDFPageProxy, PDFDocumentLoadingTask } from "pdfjs-dist";
 import type { TextRegion } from "@/lib/bench/translation";
@@ -16,12 +19,14 @@ export function DiagramPane({
   onClose,
   layout,
   onLayoutChange,
+  linkedReference,linkedNet,linkLabels,onLinkSelect,
 }: {
   diagram: DiagramRecord;
   url: string;
   onClose: () => void;
   layout: "full" | "split";
   onLayoutChange: (layout: "full" | "split") => void;
+  linkedReference?:string;linkedNet?:string;linkLabels?:Set<string>;onLinkSelect?:(label:string)=>void;
 }) {
   const photoshop =
     diagram.mime.includes("photoshop") || /\.(psd|psb)$/i.test(diagram.name);
@@ -34,7 +39,11 @@ export function DiagramPane({
   const [page, setPage] = useState(1);
   const [pdfQuery, setPdfQuery] = useState("");
   const [pdfSearching, setPdfSearching] = useState(false);
-  const [pdfMatches, setPdfMatches] = useState<{ page: number; excerpt: string }[]>([]);
+  const [pdfMatches, setPdfMatches] = useState<SchematicMatch[]>([]);
+  const [link,setLink]=useState(true),[linkMode,setLinkMode]=useState<"ref"|"net">("ref");
+  const [pageWords,setPageWords]=useState<SchematicBox[]>([]),[activeMarks,setActiveMarks]=useState<SchematicMatch[]>([]);
+  const pageCache=useRef(new Map<number,SchematicBox[]>()),ocrCache=useRef(new Map<number,SchematicBox[]>());
+  const linkedQuery=linkMode==="net"?(linkedNet||linkedReference||""):(linkedReference||linkedNet||"");
   const [pdfSearchNotice, setPdfSearchNotice] = useState("");
   const searchToken = useRef(0);
   const [pdfPages, setPdfPages] = useState(1);
@@ -70,7 +79,7 @@ export function DiagramPane({
     setTranslationOpen(false);
     setRegions([]);
     setPage(1);
-    setPdfQuery(""); setPdfMatches([]); setPdfSearchNotice(""); searchToken.current++;
+    setPdfQuery(""); setPdfMatches([]); setActiveMarks([]);setPdfSearchNotice(""); searchToken.current++;pageCache.current.clear();ocrCache.current.clear();setPageWords([]);
     setDimensions({ width: 0, height: 0 });
   }, [diagram.id]);
 
@@ -98,34 +107,59 @@ export function DiagramPane({
     return()=>{cancelled=true;};
   },[pdfDocument,page]);
 
-  const searchPdf = async () => {
-    const query = pdfQuery.trim().toLocaleLowerCase();
-    const token = ++searchToken.current;
-    setPdfMatches([]); setPdfSearchNotice("");
-    if (!query) { setPdfSearching(false); return; }
+  const loadWords=async(document:PDFDocumentProxy,number:number)=>{
+    const cached=pageCache.current.get(number);if(cached)return cached;
+    const sheet=await document.getPage(number),content=await sheet.getTextContent();
+    const boxes=pdfTextBoxes(content.items.filter((i):i is Extract<typeof i,{str:string}>=>"str" in i),sheet.getViewport({scale:1}));
+    pageCache.current.set(number,boxes);return boxes;
+  };
+  useEffect(()=>{
+    if(!pdfDocument)return;let cancel=false;
+    loadWords(pdfDocument,page).then(words=>{if(!cancel)setPageWords([...words,...(ocrCache.current.get(page)??[])]);}).catch(()=>{if(!cancel)setPageWords([]);});
+    return()=>{cancel=true;};
+  },[pdfDocument,page]);
+  const focusMatch=async(match:SchematicMatch)=>{
+    const document=pdfDocument;if(!document)return;
+    const token=searchToken.current;
+    const sheet=await document.getPage(match.page);if(token!==searchToken.current)return;
+    const area=imageArea.current,viewport=sheet.getViewport({scale:1});
+    const z=3.5,scale=area?fitPage(viewport,{width:area.clientWidth,height:area.clientHeight})*z:1;
+    setPage(match.page);setZoom(z);setPan({x:(.5-match.x-match.width/2)*viewport.width*scale,y:(.5-match.y-match.height/2)*viewport.height*scale});setRegions([]);setActiveMarks([match]);
+  };
+  const searchPdf=async(queryText=pdfQuery)=>{
+    const query=queryText.trim(),token=++searchToken.current;setPdfMatches([]);setActiveMarks([]);setPdfSearchNotice("");
+    if(!query){setPdfSearching(false);return;}
     setPdfSearching(true);
-    
-    try {
+    try{
       if(!pdfDocument)throw new Error("El PDF todavía se está preparando.");
-      const document=pdfDocument;
-      const matches: { page: number; excerpt: string }[] = [];
-      let hasText = false;
-      for (let number = 1; number <= document.numPages; number++) {
-        if (token !== searchToken.current) break;
-        const sheet = await document.getPage(number);
-        const content = await sheet.getTextContent();
-        const text = content.items.map(item => "str" in item ? item.str : "").join(" ");
-        if (text.trim()) hasText = true;
-        const found = text.toLocaleLowerCase().indexOf(query);
-        if (found >= 0) matches.push({ page: number, excerpt: text.slice(Math.max(0, found - 45), found + query.length + 85) });
+      let matches:SchematicMatch[]=[],hasText=false;
+      for(let number=1;number<=pdfDocument.numPages;number++){
+        if(token!==searchToken.current)return;
+        const words=await loadWords(pdfDocument,number);if(words.length)hasText=true;
+        matches.push(...matchBoxes(words,query,number),...matchBoxes(ocrCache.current.get(number)??[],query,number,"ocr"));
       }
-      if (token === searchToken.current) {
-        setPdfMatches(matches);
-        setPdfSearchNotice(matches.length ? `${matches.length} páginas con coincidencias` : hasText ? "No hay coincidencias." : "Este PDF no contiene texto buscable; necesita OCR.");
-        if (matches[0]) { setPage(matches[0].page); setZoom(1); setPan({ x: 0, y: 0 }); setRegions([]); }
-      }
-    } catch (error) { if (token === searchToken.current) setPdfSearchNotice(error instanceof Error ? error.message : "No pude buscar en el PDF."); }
-    finally { if (token === searchToken.current) setPdfSearching(false); }
+      if(token!==searchToken.current)return;
+      setPdfMatches(matches);setPdfSearchNotice(matches.length===1?"Coincidencia exacta.":matches.length>1?`${matches.length} coincidencias exactas · elige la ubicación.`:hasText?"Sin coincidencias exactas; comprueba la referencia o usa OCR de página.":"PDF escaneado: usa OCR de página para reconocer referencias.");
+      if(matches.length===1)await focusMatch(matches[0]);else if(matches.length){setActiveMarks(matches.filter(m=>m.page===page));}
+    }catch(e){if(token===searchToken.current)setPdfSearchNotice(e instanceof Error?e.message:"No pude buscar en el PDF.");}
+    finally{if(token===searchToken.current)setPdfSearching(false);}
+  };
+  useEffect(()=>{
+    if(!pdfDocument||!link||!onLinkSelect)return;
+    if(!linkedQuery){searchToken.current++;setPdfMatches([]);setActiveMarks([]);setPdfSearching(false);return;}
+    setPdfQuery(linkedQuery);const timeout=setTimeout(()=>void searchPdf(linkedQuery),180);
+    return()=>{clearTimeout(timeout);searchToken.current++;};
+  },[pdfDocument,link,linkedQuery,linkMode,diagram.id,Boolean(onLinkSelect)]);
+  const ocrPage=async()=>{
+    if(!pdfDocument)return;const token=++searchToken.current,number=page;setPdfSearching(true);
+    try{const result=await readImageText({url,name:diagram.name,mime:diagram.mime,language:"en",page:number,status:message=>{if(token===searchToken.current)setPdfSearchNotice(message);}});
+      if(token!==searchToken.current)return;
+      const boxes=result.regions.map(r=>({text:r.text,x:r.x/result.width,y:r.y/result.height,width:r.width/result.width,height:r.height/result.height}));ocrCache.current.set(number,boxes);
+      setPageWords([...(pageCache.current.get(number)??[]),...boxes]);
+      const matches=matchBoxes(boxes,pdfQuery||linkedQuery,number,"ocr");setPdfMatches(matches);setPdfSearchNotice(matches.length?"Coincidencias OCR; verifica visualmente antes de usar.":"OCR sin coincidencias; prueba otra página. No se inventan referencias.");
+      if(matches.length===1)await focusMatch(matches[0]);else setActiveMarks(matches);
+    }catch(e){if(token===searchToken.current)setPdfSearchNotice(e instanceof Error?e.message:"OCR no disponible.");}
+    finally{if(token===searchToken.current)setPdfSearching(false);}
   };
   useEffect(() => () => { searchToken.current++; }, [url]);
 
@@ -152,8 +186,9 @@ export function DiagramPane({
             <Button size="sm" type="submit" variant="primary" disabled={pdfSearching||!pdfDocument}>{pdfSearching ? "Buscando…" : "Buscar"}</Button>
           </form>
         </div>
+        {onLinkSelect&&<div className="mt-1 flex flex-wrap gap-1"><Button size="sm" variant={link?"primary":"quiet"} aria-pressed={link} onClick={()=>setLink(v=>!v)}>Smart Schematic Link</Button><Button size="sm" variant={linkMode==="ref"?"primary":"quiet"} onClick={()=>setLinkMode("ref")}>Referencia</Button><Button size="sm" variant={linkMode==="net"?"primary":"quiet"} onClick={()=>setLinkMode("net")}>Red</Button><Button size="sm" variant="quiet" disabled={pdfSearching||!pdfDocument} onClick={()=>void ocrPage()}>OCR página</Button></div>}
         {pdfSearchNotice ? <p role="status" className="mt-1 text-xs text-muted">{pdfSearchNotice}</p> : null}
-        {pdfMatches.length ? <div className="mesa-scroll mt-1 max-h-28 overflow-auto">{pdfMatches.map(match => <button key={match.page} className="block min-h-11 w-full rounded-control px-2 py-2 text-left text-xs hover:bg-bg-subtle" onClick={() => { setPage(match.page); setZoom(1); setPan({ x: 0, y: 0 }); setRegions([]); }}><strong>Pág. {match.page}</strong> · {match.excerpt}</button>)}</div> : null}
+        {pdfMatches.length ? <div className="mesa-scroll mt-1 max-h-28 overflow-auto">{pdfMatches.map((match,i) => <button key={i} className="block min-h-11 w-full rounded-control px-2 py-2 text-left text-xs hover:bg-bg-subtle" onClick={() => void focusMatch(match)}><strong>Pág. {match.page}</strong> · {match.text} · {match.source==="ocr"?"OCR":"texto"}</button>)}</div> : null}
       </div> : null}
       {photoshop ? (
         <PsdViewer url={url} regions={regions} dimensions={dimensions} zoom={zoom} onZoom={setZoom} pan={pan} onPan={setPan} />
@@ -172,12 +207,16 @@ export function DiagramPane({
               y: drag.current.py + event.clientY - drag.current.y,
             });
           }}
-          onPointerUp={() => {
-            drag.current = null;
+          onPointerUp={event => {
+            const start=drag.current;drag.current=null;
+            if(pdf&&onLinkSelect&&link&&linkLabels&&start&&Math.hypot(event.clientX-start.x,event.clientY-start.y)<5){
+              const rect=imageArea.current?.querySelector("[data-schematic-page]")?.getBoundingClientRect();
+              if(rect){const label=knownLabelAt(pageWords,linkLabels,(event.clientX-rect.left)/rect.width,(event.clientY-rect.top)/rect.height);if(label)onLinkSelect(label);}
+            }
           }}
           onPointerCancel={() => { drag.current = null; }}
         >
-          {pdf ? (pdfSheet ? <PdfPage key={page} sheet={pdfSheet} alt={`${diagram.name}, página ${page}`} zoom={zoom} pan={pan} regions={regions} dimensions={dimensions}/> : <p className="absolute left-3 top-3 rounded bg-bg-elevated p-3 text-sm text-fg">{pdfError || "Preparando página…"}</p>) : <FittedImage url={url} alt={diagram.name} zoom={zoom} pan={pan} regions={regions} dimensions={dimensions}/>}
+          {pdf ? (pdfSheet ? <PdfPage key={page} sheet={pdfSheet} alt={`${diagram.name}, página ${page}`} zoom={zoom} pan={pan} regions={regions} dimensions={dimensions} matches={activeMarks.filter(m=>m.page===page)}/> : <p className="absolute left-3 top-3 rounded bg-bg-elevated p-3 text-sm text-fg">{pdfError || "Preparando página…"}</p>) : <FittedImage url={url} alt={diagram.name} zoom={zoom} pan={pan} regions={regions} dimensions={dimensions}/>}
         </div>
       )}
       {translationOpen ? <TranslationPanel url={url} name={diagram.name} mime={diagram.mime} page={page} onPage={(value) => { setPage(value); setRegions([]); }} onOverlay={(next, width, height) => { setRegions(next); setDimensions({ width, height }); }} onClose={() => setTranslationOpen(false)} /> : null}

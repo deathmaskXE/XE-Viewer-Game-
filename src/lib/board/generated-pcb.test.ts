@@ -63,11 +63,11 @@ test("3D ray hits actual layer geometry, selection creates solid blue full net, 
   const solid=applyModelVisibility(m,p,ids,false,false);assert.equal(solid.has("In1.Cu"),false);assert.equal(m.body.material.transparent,false);
   assert.deepEqual(pickGenerated(m,ray),{selection:{kind:"trace",index:0},net:"SIG"});
   // Disable every normal layer and keep an opaque laminate; the full route
-  // must still show all three physical layers and the stored via.
+  // must still show exterior copper only; hidden internals require X-ray.
   const hidden=applyModelVisibility(m,p,new Set<string>(),false,false);
   const full=createGeneratedHighlight(p,"SIG",null,hidden,false,false,true);
   const all=full.children.filter(o=>o.name.startsWith("Pistas")&&(o as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.color.equals(blue));
-  assert.equal(all.length,3);assert.ok(all.every(o=>!(o as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.depthTest));
+  assert.equal(all.length,2);assert.ok(all.every(o=>(o as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material.depthTest));
   assert.equal(m.body.material.transparent,false);
   assert.deepEqual(pickGenerated(m,ray,full),{selection:{kind:"trace",index:0},net:"SIG"});
   const filtered=createGeneratedHighlight(p,"SIG",null,hidden,false,false,false);assert.equal(filtered.children.length,0);
@@ -187,7 +187,12 @@ test("X-ray includes internal copper from superior and inferior while isolating 
   for(const side of ["top","bottom"] as const){
     const scope=generatedPaneLayerIds(p,both,side),h=createGeneratedHighlight(p,"SIG",null,scope,false,true,true,side,scope);
     const traces=h.children.filter(o=>o.name.startsWith("Pistas"));
-    assert.equal(traces.reduce((n,o)=>n+(o as THREE.InstancedMesh).count,0),2);
+    assert.equal(traces.reduce((n,o)=>n+(o as THREE.InstancedMesh).count,0),1);
+    const opposite=side==="top"?"B.Cu":"F.Cu";
+    const v=applyModelVisibility(m,p,new Set(p.layers.map(l=>l.id)),false,true,side);
+    assert.ok(!v.has(opposite)&&!v.has("In1.Cu"));
+    const hx=createGeneratedHighlight(p,"SIG",null,scope,true,true,true,side,scope);
+    assert.equal(hx.children.filter(o=>o.name.startsWith("Pistas")).reduce((n,o)=>n+(o as THREE.InstancedMesh).count,0),2);disposeGenerated(hx);
     assert.ok(traces.every(o=>o.userData.layerIds.every((id:string)=>scope.has(id))));
     disposeGenerated(h);
   }
@@ -212,4 +217,15 @@ test("transparent Boardview keeps pickable copper and outlines but removes solid
   assert.equal(m.body.visible,true);assert.equal(m.preview.visible,false);
   assert.equal((part.object as THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>).material.opacity,1);
   disposeGenerated(m.root);assert.equal(XE_3D_ACCESS_PASSWORD,"xe2027");
+});
+
+test("technical presentation preserves exact layer widths and restores the solid model",()=>{
+  const p=generatePcbPlan(sample()),m=createGeneratedModel(p),ids=new Set(p.layers.map(l=>l.id));
+  applyModelVisibility(m,p,ids,false,true,"bottom","technical");
+  assert.equal(m.body.visible,false);assert.equal(m.preview.visible,true);
+  assert.ok(m.groups.filter(g=>g.object.visible&&g.object.userData.kind==="trace").every(g=>g.layerIds.includes("B.Cu")));
+  assert.ok(m.groups.some(g=>g.object.visible&&g.object.userData.kind==="trace"&&g.object.name.includes("Uniones redondeadas")));
+  applyModelVisibility(m,p,ids,false,true,"bottom","mask");
+  assert.equal(m.body.visible,true);assert.equal(m.preview.visible,false);
+  disposeGenerated(m.root);
 });
