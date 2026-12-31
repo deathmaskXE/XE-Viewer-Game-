@@ -180,3 +180,10 @@ En el generador, **Red completa** está activa inicialmente: al seleccionar una 
 - En archivos antiguos sin perímetros exactos, se usa la misma huella visual separada tanto para el cobre base como para el resaltado y la selección 2D. Los contornos explícitos se mantienen sin alteración. Las dimensiones ausentes siguen siendo estimaciones visuales.
 - Se conserva el cursor de precisión, el inicio con Rayos X desactivado y los bloqueos 3D. No se modifica el proyecto XE PCB Simulator.
 - Validación: 56 pruebas automáticas; regresión de la huella real de P9 (0.85 × 1.9612 mm), separación de pads vecinos y animación en ambos visores 3D. La comprobación visual en el navegador del usuario sigue pendiente.
+
+### XE PCB INTERCONNECT 3D — Xbox Series 1914
+- Desde **XE PCB 3D**, con el mismo acceso, elige **INTERCONNECT 3D**. Los tres GLB originales se visualizan juntos con registro por contactos, modo ensamblado y vista explotada ajustable. Se conserva la vista individual existente.
+- 83 contactos: 69 MCU/SOC (P1–P10) y 14 MCU/Power (J5/J3 inferidos). Selecciona una red/pad en 3D o el número/terminal del conector en el panel. El grafo usa redes separadas por placa; las conexiones explícitas o inferidas habilitadas propagan el resaltado azul y flujo verde a las placas relacionadas.
+- 62 coincidencias de etiquetas, 18 correspondencias inferidas, 3 discrepancias excluidas. El acoplamiento mecánico y las conexiones inferidas requieren validación física; la separación vertical es ilustrativa. No se simula corriente medida.
+- El modo Rayos X empieza desactivado. Red azul / Signal Flow tienen interruptores independientes, se mantienen los pads de tamaño real y el cursor preciso.
+- [Documentación técnica](docs/interconnect-1914.md). Validación: 61 pruebas automáticas, comprobación TypeScript, registro de los modelos GLB (MCU 85/87, SOC 134/134, Power 131/131 referencias alineadas) y compilación de producción. Comprobación visual en navegador pendiente.

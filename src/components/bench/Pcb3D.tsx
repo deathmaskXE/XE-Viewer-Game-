@@ -22,7 +22,7 @@ export const PCB_1914 = [
 export type Pcb1914 = typeof PCB_1914[number];
 const referencePattern = /^[A-Za-z]+\??[0-9]+[A-Za-z0-9_.-]*$/;
 type Actions = { view: (v: "top" | "bottom" | "iso") => void; zoom: (v:number) => void; select: (ref:string, focus?:boolean) => void; components: (show:boolean)=>void; route:(board:Board|null,net:string,layers:Set<string>,xray:boolean,selection:SurfaceSelection|null,illuminate:boolean,flow:boolean)=>void; };
-function releaseModel(scene: THREE.Object3D) {
+export function releaseModel(scene: THREE.Object3D) {
   const geometries = new Set<THREE.BufferGeometry>(), materials = new Set<THREE.Material>(), textures = new Set<THREE.Texture>();
   scene.traverse(o => {
     const mesh = o as THREE.Mesh;
@@ -36,7 +36,7 @@ function releaseModel(scene: THREE.Object3D) {
 }
 // KiCad emits thousands of tiny static copper faces. Batch them by material without
 // changing vertex positions or the named component nodes used for diagnosis.
-function batchStatic(root: THREE.Object3D, components: Set<THREE.Object3D>) {
+export function batchStatic(root: THREE.Object3D, components: Set<THREE.Object3D>) {
   root.updateMatrixWorld(true);
   const inverse = root.matrixWorld.clone().invert();
   const buckets = new Map<string, THREE.Mesh[]>();

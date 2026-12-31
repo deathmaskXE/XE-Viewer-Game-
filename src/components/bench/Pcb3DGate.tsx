@@ -1,16 +1,25 @@
 import type {SurfaceSelection} from "@/lib/board/route3d";
 import { useState } from "react";
-import { LockKeyhole } from "lucide-react";
+import { LockKeyhole, Link2, Box } from "lucide-react";
 import Pcb3D,{type Pcb1914} from "./Pcb3D";
 import { Button } from "@/components/ui/button";
 import {XE_3D_ACCESS_PASSWORD} from "@/lib/board/access3d";
+import Interconnect3D from "./Interconnect3D";
 import { plainAsset } from "@/lib/board/protected3d";
 
 export default function Pcb3DGate({onBoard,onGeneratedGlb}:{onGeneratedGlb?:(file:File)=>Promise<boolean>;onBoard:(entry:Pcb1914,reference:string,net:string,selection?:SurfaceSelection|null)=>Promise<void>}){
   const [unlocked,setUnlocked]=useState(false);
   const [password,setPassword]=useState("");
   const [error,setError]=useState("");
-  if(unlocked)return <Pcb3D onBoard={onBoard} onGeneratedGlb={onGeneratedGlb} resolveAsset={plainAsset} onLock={()=>{setUnlocked(false);setPassword("");setError("");}}/>;
+  const [mode,setMode]=useState<"individual"|"interconnect">("individual");
+  const lock=()=>{setUnlocked(false);setPassword("");setError("");setMode("individual");};
+  if(unlocked)return <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex flex-wrap items-center gap-1 border-b border-border bg-bg-elevated px-3 py-1">
+      <Button size="sm" variant={mode==="individual"?"primary":"quiet"} onClick={()=>setMode("individual")}><Box className="size-4"/> Placa individual</Button>
+      <Button size="sm" variant={mode==="interconnect"?"primary":"quiet"} onClick={()=>setMode("interconnect")}><Link2 className="size-4"/> INTERCONNECT 3D</Button>
+    </div>
+    {mode==="individual"?<Pcb3D onBoard={onBoard} onGeneratedGlb={onGeneratedGlb} resolveAsset={plainAsset} onLock={lock}/>:<Interconnect3D onBoard={onBoard} resolveAsset={plainAsset} onLock={lock}/>}
+  </div>;
   return <section className="flex min-h-0 flex-1 items-center justify-center bg-bg p-6" aria-label="Acceso XE PCB 3D">
     <div className="w-full max-w-md rounded-xl border border-border bg-bg-elevated p-6 shadow-xl">
       <LockKeyhole className="mb-3 size-7 text-cyan-300"/>
