@@ -84,3 +84,9 @@ export function networkSummary(b:Board,net:string){
   const components=[...new Set(pins.map(p=>p.reference))];
   return {pins,components,traces:b.segments.filter(s=>s.net===net&&segmentRole(b,s)!=="graphic").length,vias:b.nails.filter(v=>v.net===net).length,zones:(b.copperZones??[]).filter(z=>z.net===net).length};
 }
+
+/** Full-footprint green pulse; opacity varies, never the pad dimensions.
+ * This is a visual animation, not a measured current or propagation time. */
+export function padPulseOpacity(seconds:number):number{
+  return .12+.83*(.5+.5*Math.cos(seconds*Math.PI*2/1.15));
+}

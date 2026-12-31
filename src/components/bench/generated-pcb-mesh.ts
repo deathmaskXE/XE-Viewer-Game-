@@ -1,8 +1,7 @@
 import * as THREE from "three";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
-import {compactMarkerDiameter} from "../../lib/board/pads.ts";
 import {opaqueFaceLayerIds} from "../../lib/board/generated-view.ts";
-import {pulseRanges,type FlowSpan} from "../../lib/board/diagnostic-route.ts";
+import {pulseRanges,padPulseOpacity,type FlowSpan} from "../../lib/board/diagnostic-route.ts";
 import type {Side} from "../../lib/board/types.ts";
 import type {XeGlbSource} from "../../lib/board/generated-glb.ts";
 import type {GeneratedPlan,GeneratedSelection,Primitive,GeneratedZone} from "../../lib/board/generated-pcb.ts";
@@ -20,33 +19,30 @@ function padGeometry(p:Primitive){
 }
 const black=new THREE.Color(TRACE_SELECTION_OUTLINE);
 const highlightHits=new WeakMap<THREE.Group,MeshGroup[]>();
-const markerSize=(p:Primitive)=>p.markerDiameterMm??compactMarkerDiameter(Math.min(p.size[0],p.size[2]),1);
 
-function createPrimitiveGroups(items:Primitive[],selected=false,xray=true){
+function createPrimitiveGroups(items:Primitive[],selected=false,xray=true,padContours=true){
   const result:MeshGroup[]=[],buckets=new Map<string,Primitive[]>();
   for(const p of items){
-    const compact=selected&&(p.kind==="pin"||p.kind==="nail");
-    if(compact&&markerSize(p)<=0)continue;
-    const key=[p.kind,compact?"compact":p.shape,p.layerIds.join("|"),p.partSide??"",p.finish??"",selected?TRACE_SELECTED_FILL:p.color,!compact&&p.contours?JSON.stringify(p.contours.map(loop=>loop.map(pt=>[Math.round(pt.x*1e6),Math.round(pt.y*1e6)]))):""].join(";");
+    const key=[p.kind,p.shape,p.layerIds.join("|"),p.partSide??"",p.finish??"",selected?TRACE_SELECTED_FILL:p.color,p.contours?JSON.stringify(p.contours.map(loop=>loop.map(pt=>[Math.round(pt.x*1e6),Math.round(pt.y*1e6)]))):""].join(";");
     const bucket=buckets.get(key)??[];bucket.push(p);buckets.set(key,bucket);
   }
   const dummy=new THREE.Object3D();
   for(const group of buckets.values()){
-    const sample=group[0],compact=selected&&(sample.kind==="pin"||sample.kind==="nail"),geometry=compact?cylinder():sample.shape==="polygon"?padGeometry(sample):sample.shape==="rounded"?new RoundedBoxGeometry(1,1,1,2,.075):sample.shape==="box"?box():cylinder();
+    const sample=group[0],geometry=sample.shape==="polygon"?padGeometry(sample):sample.shape==="rounded"?new RoundedBoxGeometry(1,1,1,2,.075):sample.shape==="box"?box():cylinder();
     const material=selected?new THREE.MeshBasicMaterial({color:TRACE_SELECTED_FILL,toneMapped:false,transparent:xray,depthTest:!xray,depthWrite:false}):
       sample.kind==="trace"?new THREE.MeshBasicMaterial({color:sample.color,toneMapped:false}):
       new THREE.MeshStandardMaterial({color:sample.color,metalness:sample.finish==="metal"?.63:sample.kind==="part"?.08:.42,roughness:sample.finish==="metal"?.3:sample.kind==="part"?.68:.42});
     const mesh=new THREE.InstancedMesh(geometry,material,group.length);
     mesh.name=(sample.kind==="part"?"Cuerpos aproximados":sample.kind==="pin"?"Pads":sample.kind==="nail"?"Vías/puntos": "Pistas")+" · "+sample.layerIds.join(", ");
-    mesh.userData={kind:sample.kind,layerIds:sample.layerIds,componentClass:sample.componentClass,partSide:sample.partSide,compactMarker:compact};
+    mesh.userData={kind:sample.kind,layerIds:sample.layerIds,componentClass:sample.componentClass,partSide:sample.partSide,fullPad: selected&&(sample.kind==="pin"||sample.kind==="nail")};
     const outline=selected&&sample.kind!=="part"&&sample.kind!=="pin"&&sample.kind!=="nail"?new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:black,toneMapped:false,transparent:xray,depthTest:!xray,depthWrite:false}),group.length):null;
     const joins=sample.kind==="trace"?new THREE.InstancedMesh(cylinder(),material,group.length*2):null;
     const joinOutline=joins&&outline?new THREE.InstancedMesh(joins.geometry,outline.material,group.length*2):null;
     group.forEach((p,i)=>{
       dummy.position.set(...p.center);dummy.rotation.set(0,p.angle,0);dummy.scale.set(...p.size);
       if(selected){
-        // Selection uses a small marker, independently of real pad dimensions.
-        if(compact)dummy.scale.set(markerSize(p),p.size[1],markerSize(p));
+        // Preserve the actual planar footprint; only lift the highlight
+        // slightly above the underlying copper to avoid z-fighting.
         dummy.scale.y+=.014;
       }
       dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
@@ -62,18 +58,19 @@ function createPrimitiveGroups(items:Primitive[],selected=false,xray=true){
       }
     });
     mesh.computeBoundingSphere();mesh.renderOrder=selected?21:3;
-    if(selected&&(sample.kind==="pin"||sample.kind==="nail")){
+    if(selected&&padContours&&(sample.kind==="pin"||sample.kind==="nail")){
       const vertices:number[]=[];
       for(const p of group){
-        const [x,y,z]=p.center,h=p.size[1],w=markerSize(p),d=w;
-        const loops=[Array.from({length:32},(_,i)=>({x:Math.cos(i*Math.PI/16)/2,y:Math.sin(i*Math.PI/16)/2}))];
+        const [x,y,z]=p.center,[w,h,d]=p.size,cos=Math.cos(p.angle),sin=Math.sin(p.angle);
+        const loops=p.contours??(p.shape==="cylinder"?[Array.from({length:18},(_,i)=>({x:Math.cos(i*Math.PI/9)/2,y:Math.sin(i*Math.PI/9)/2}))]:[[{x:-.5,y:-.5},{x:.5,y:-.5},{x:.5,y:.5},{x:-.5,y:.5}]]);
+        const vertex=(pt:{x:number;y:number},yy:number)=>[x+pt.x*w*cos-pt.y*d*sin,yy,z-pt.x*w*sin-pt.y*d*cos];
         for(const loop of loops)for(const sign of [-1,1])for(let i=0;i<loop.length;i++){
           const a=loop[i],b=loop[(i+1)%loop.length],yy=y+sign*(h/2+.008);
-          vertices.push(x+a.x*w,yy,z-a.y*d,x+b.x*w,yy,z-b.y*d);
+          vertices.push(...vertex(a,yy),...vertex(b,yy));
         }
       }
       const contour=new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices,3)),new THREE.LineBasicMaterial({color:black,depthTest:!xray,depthWrite:false,toneMapped:false}));
-      contour.name="Contorno del marcador compacto";contour.renderOrder=22;result.push({object:contour,layerIds:sample.layerIds,part:false,span:false});
+      contour.name="Contorno preciso del pad";contour.renderOrder=22;result.push({object:contour,layerIds:sample.layerIds,part:false,span:false});
     }
     const span=sample.kind==="nail"&&sample.layerIds.length>1;
     if(outline){outline.computeBoundingSphere();outline.renderOrder=20;outline.name="Contorno selección";result.push({object:outline,layerIds:sample.layerIds,part:false,span});}
@@ -202,7 +199,7 @@ export function pickGenerated(model:Model3D,ray:THREE.Raycaster,highlight?:THREE
   const hits=baseHits.filter(hit=>hit.distance<=bodyDistance+.045);
   const itemAt=(hit:THREE.Intersection,group:MeshGroup|undefined)=>hit.instanceId!==undefined?group?.items?.[hit.instanceId]:hit.index!==undefined?group?.zoneRefs?.[Math.floor(hit.index/2)]:undefined;
   const result=(item:Primitive|GeneratedZone):PickedPrimitive=>({selection:{kind:item.kind,index:item.index},net:item.net});
-  // A compact indicator must not shrink the clickable physical pad. If the ray
+  // The selected overlay must not change the clickable physical pad. If the ray
   // intersects exposed actual copper, select that pad even when a trace's
   // highlighted overlay is touching it. Do not select through an opaque part
   // or through the opposite face.
@@ -267,15 +264,24 @@ export async function exportGenerated(model:Model3D,source?:XeGlbSource):Promise
 
 
 export type GeneratedFlow={root:THREE.Group;tick:(seconds:number)=>void};
-export function createGeneratedFlow(plan:GeneratedPlan,spans:FlowSpan[],visible:Set<string>,face:Side,xray:boolean):GeneratedFlow{
+export type GeneratedPadFlowSelection={net:string;selection:GeneratedSelection|null;route?:{segments:Set<number>;vias:Set<number>;points:GeneratedSelection[]}};
+export function createGeneratedFlow(plan:GeneratedPlan,spans:FlowSpan[],visible:Set<string>,face:Side,xray:boolean,pads?:GeneratedPadFlowSelection):GeneratedFlow{
   const byIndex=new Map(spans.map(s=>[s.index,s]));
   const records=plan.primitives.flatMap(p=>p.kind==="trace"&&p.layerIds.some(id=>visible.has(id))&&byIndex.has(p.index)?[{p,span:byIndex.get(p.index)!}]:[]);
   const root=new THREE.Group();root.name="XE Signal Flow · animación visual";
   const cap=Math.max(1,records.reduce((n,{span})=>n+Math.ceil(span.length/14)+2,0));
   const geometry=new THREE.BoxGeometry(1,1,1),glow=new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:"#39ff82",transparent:true,opacity:.32,depthWrite:false,depthTest:!xray,toneMapped:false}),cap),core=new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:"#58ff69",depthTest:!xray,depthWrite:false,toneMapped:false}),cap);
   core.frustumCulled=glow.frustumCulled=false;core.renderOrder=33;glow.renderOrder=32;root.add(glow,core);
+  const padItems=plan.primitives.filter(p=>(p.kind==="pin"||p.kind==="nail")&&p.layerIds.length===1&&p.layerIds.some(id=>visible.has(id))&&pads&&(pads.route?(p.kind==="nail"&&pads.route.vias.has(p.index)||pads.route.points.some(q=>q.kind===p.kind&&q.index===p.index)):Boolean(pads.net&&p.net===pads.net||pads.selection?.kind===p.kind&&pads.selection.index===p.index))).map(p=>({...p,size:[p.size[0],p.size[1]+.045,p.size[2]] as Primitive["size"]}));
+  const padMeshes=createPrimitiveGroups(padItems,true,xray,true).flatMap(g=>{
+    if(!(g.object instanceof THREE.InstancedMesh)){g.object.renderOrder=35;root.add(g.object);return [];}
+    const material=g.object.material as THREE.MeshBasicMaterial;
+    material.color.set("#52ff6b");material.transparent=true;material.depthWrite=false;material.opacity=.8;material.needsUpdate=true;
+    g.object.renderOrder=34;g.object.name="Pulso de pad completo · "+g.layerIds.join(", ");root.add(g.object);return [g.object];
+  });
   const obj=new THREE.Object3D(),rear=face==="bottom";
-  const tick=(seconds:number)=>{let count=0;for(const {p,span} of records){for(const [a,b] of pulseRanges(span,seconds)){const t=(a+b)/2-.5;obj.position.set(p.center[0]+Math.cos(p.angle)*p.size[0]*t,p.center[1]+(rear?-1:1)*(.04+p.size[1]/2),p.center[2]-Math.sin(p.angle)*p.size[0]*t);obj.rotation.set(0,p.angle,0);const w=Math.max(.11,p.size[2]);obj.scale.set(Math.max(.001,p.size[0]*(b-a)),.025,w*1.9);obj.updateMatrix();glow.setMatrixAt(count,obj.matrix);obj.scale.z=w*.72;obj.updateMatrix();core.setMatrixAt(count++,obj.matrix);}}
+  const tick=(seconds:number)=>{let count=0;
+    for(const mesh of padMeshes)(mesh.material as THREE.MeshBasicMaterial).opacity=padPulseOpacity(seconds);for(const {p,span} of records){for(const [a,b] of pulseRanges(span,seconds)){const t=(a+b)/2-.5;obj.position.set(p.center[0]+Math.cos(p.angle)*p.size[0]*t,p.center[1]+(rear?-1:1)*(.04+p.size[1]/2),p.center[2]-Math.sin(p.angle)*p.size[0]*t);obj.rotation.set(0,p.angle,0);const w=Math.max(.001,p.size[2]);obj.scale.set(Math.max(.001,p.size[0]*(b-a)),.025,w);obj.updateMatrix();glow.setMatrixAt(count,obj.matrix);obj.scale.z=w*.72;obj.updateMatrix();core.setMatrixAt(count++,obj.matrix);}}
     core.count=glow.count=count;core.instanceMatrix.needsUpdate=glow.instanceMatrix.needsUpdate=true;};
   tick(0);return {root,tick};
 }

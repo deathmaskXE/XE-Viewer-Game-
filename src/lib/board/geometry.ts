@@ -1,4 +1,5 @@
-import {isCopperPad,padDistance} from "./pads.ts";
+import {isCopperPad} from "./pads.ts";
+import {surfacePadDistance} from "./pad-display.ts";
 import type { Board, BoardSegment, Side } from "@/lib/board/types";
 
 export type Bounds = {
@@ -142,7 +143,7 @@ export function pickAt(
   let bestPin = radius, bestCentre=Infinity;
   board.pins.forEach((item, index) => {
     if (!acceptsSide(item.side, view)||!isCopperPad(item)) return;
-    const d=padDistance(item,board.unitsPerMm,x,y),centre=Math.hypot(item.x-x,item.y-y);
+    const d=surfacePadDistance(board,item,x,y),centre=Math.hypot(item.x-x,item.y-y);
     if(d<bestPin||(d===bestPin&&centre<bestCentre)){bestPin=d;bestCentre=centre;pin=index;}
   });
   if (pin != null) {
@@ -222,7 +223,7 @@ export function pickBoardCopper(board:Board,x:number,y:number,zoom:number,option
   };
   board.pins.forEach((p,i)=>{
     if(!isCopperPad(p)||(options.pin&&!options.pin(p,i)))return;
-    const edge=padDistance(p,board.unitsPerMm,x,y);
+    const edge=surfacePadDistance(board,p,x,y);
     add("pin",i,p.net,edge,Math.hypot(x-p.x,y-p.y),0);
   });
   board.nails.forEach((p,i)=>{

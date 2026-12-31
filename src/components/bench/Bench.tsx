@@ -769,7 +769,7 @@ export function Bench() {
                 <Viewport
                   layers={clean?DEFAULT_BOARD_LAYERS:side==="bottom"?rearLayers:frontLayers}
                   appearance={clean?"technical":appearance}
-                  illuminate={illuminate&&!clean} flowSpans={flowSpans} routeFilter={routeFilter} onCopperPoint={capturePoint}
+                  illuminate={illuminate&&!clean} flowEnabled={flow&&!clean} flowSpans={flowSpans} routeFilter={routeFilter} onCopperPoint={capturePoint}
                   layerAssignments={layerAssignments}
                   ref={viewRef}
                   linked={rearOpen}
@@ -791,7 +791,7 @@ export function Bench() {
               {rearOpen && board && !project?.folder ? <section className="flex min-w-0 flex-1 flex-col border-l border-border bg-bg-elevated">
                 <h2 className="border-b border-border px-3 py-2 text-sm font-medium">Inferior</h2>
                 {layerControls("rear")}
-                {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={clean?DEFAULT_BOARD_LAYERS:rearLayers} appearance={clean?"technical":appearance} illuminate={illuminate&&!clean} flowSpans={flowSpans} routeFilter={routeFilter} onCopperPoint={capturePoint} layerAssignments={layerAssignments} linked linkedCamera={linkedCamera} pane="rear" onCameraSync={setLinkedCamera} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
+                {(board.parts.length > 0 || board.segments.length > 0) ? <Viewport layers={clean?DEFAULT_BOARD_LAYERS:rearLayers} appearance={clean?"technical":appearance} illuminate={illuminate&&!clean} flowEnabled={flow&&!clean} flowSpans={flowSpans} routeFilter={routeFilter} onCopperPoint={capturePoint} layerAssignments={layerAssignments} linked linkedCamera={linkedCamera} pane="rear" onCameraSync={setLinkedCamera} board={board} projectId={project?.id ?? null} overlays={[]} urls={urls} unitsPerMm={project?.unitsPerMm ?? 39.37} viewSide="bottom" viewMirror={true} /> : <p className="overflow-auto p-3 text-xs text-muted">Este lector no recuperó los datos de la cara inferior. La vista frontal no se duplica aquí.</p>}
               </section> : null}
               {!board && ready && !project?.folder && (project?.overlays.length ?? 0) === 0 && (project?.diagrams.length ?? 0) === 0 ? (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center">

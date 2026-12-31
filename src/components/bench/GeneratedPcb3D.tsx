@@ -170,8 +170,8 @@ function GeneratedWorkspace({board,assignments,unitsPerMm,plan,initialNet,initia
         if(pane.flow){scene.remove(pane.flow.root);disposeGenerated(pane.flow.root);pane.flow=null;}
         const all=generatedPaneLayerIds(plan,generatedFaceLayerIds(plan,"all"),face),scope=xr?all:opaqueFaceLayerIds(plan,new Set([...generatedOpeningLayerIds(plan),...selectedFilters]),face);
         if(s.illuminate&&!s.clean){pane.highlight=createGeneratedHighlight(plan,s.net,s.selection,visible,xr,s.components,s.completeRoute,face,scope,s.routeFilter);scene.add(pane.highlight);}
-        if(s.flow&&!s.clean&&s.flowSpans.length){
-          pane.flow=createGeneratedFlow(plan,s.flowSpans,s.completeRoute?scope:visible,face,xr);scene.add(pane.flow.root);
+        if(s.flow&&!s.clean&&(s.flowSpans.length||s.net||s.selection||s.routeFilter)){
+          pane.flow=createGeneratedFlow(plan,s.flowSpans,s.completeRoute?scope:visible,face,xr,{net:s.net,selection:s.selection,route:s.routeFilter});scene.add(pane.flow.root);
         }
       }
       for(const p of panes)if(!currentPanes().includes(p)){if(p.highlight){scene.remove(p.highlight);disposeGenerated(p.highlight);p.highlight=null;}if(p.flow){scene.remove(p.flow.root);disposeGenerated(p.flow.root);p.flow=null;}}

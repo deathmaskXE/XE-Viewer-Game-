@@ -1,5 +1,5 @@
 import type {Board,BoardPoint} from "./types.ts";
-import {ellipse,padBounds,padLoops,rectangle} from "./pads.ts";
+import {ellipse,padBounds,padLoops,rectangle,loopDistance} from "./pads.ts";
 
 type Layout={loops:BoardPoint[][];adjusted:boolean;exact:boolean};
 /** Clip an approximate footprint at a plane perpendicular to the line
@@ -60,4 +60,22 @@ export function separatedPadLayouts(board:Board,units:number,layers:string[][]):
     }
   }
   return layouts;
+}
+
+const surfaceCache=new WeakMap<Board,Map<Board["pins"][number],BoardPoint[][]>>();
+/** The same visible footprint for the base copper, static selection and
+ * animated fill. Legacy pads stay separated on each drawing face. */
+export function surfacePadLayouts(board:Board):Map<Board["pins"][number],BoardPoint[][]>{
+  const cached=surfaceCache.get(board);if(cached)return cached;
+  const layers=board.pins.map(p=>p.layers?.length===0?[]:p.side==="both"?["top","bottom"]:[p.side]);
+  const layout=separatedPadLayouts(board,board.unitsPerMm||1,layers);
+  const result=new Map([...layout].map(([i,l])=>[board.pins[i],l.loops]));
+  surfaceCache.set(board,result);return result;
+}
+
+/** UI hit testing follows the rendered (not enlarged legacy) footprint.
+ * Source copper and routing analysis continue to use padDistance. */
+export function surfacePadDistance(board:Board,p:Board["pins"][number],x:number,y:number){
+  const loops=surfacePadLayouts(board).get(p)??padLoops(p,board.unitsPerMm);
+  return Math.min(...loops.map(loop=>loopDistance(loop,x-p.x,y-p.y)));
 }

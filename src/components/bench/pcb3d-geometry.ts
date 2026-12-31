@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import type { AssetResolver } from "@/lib/board/protected3d";
-import {compactPadMarkers,compactMarkerDiameter} from "@/lib/board/pads";
-import type { Board } from "@/lib/board/types";
-import { buildFlowSpans,pulseRanges } from "@/lib/board/diagnostic-route";
-import { boardPointToWorld, netGeometry, type SurfaceSelection } from "@/lib/board/route3d";
-import { layerRole, TRACE_COLORS, TRACE_SELECTED_FILL, TRACE_SELECTION_OUTLINE, traceOutlineMeters } from "@/lib/board/layers";
+import {compactMarkerDiameter,padLoops} from "../../lib/board/pads.ts";
+import {surfacePadLayouts} from "../../lib/board/pad-display.ts";
+import type { Board } from "../../lib/board/types.ts";
+import { buildFlowSpans,pulseRanges,padPulseOpacity } from "../../lib/board/diagnostic-route.ts";
+import { boardPointToWorld, netGeometry, type SurfaceSelection } from "../../lib/board/route3d.ts";
+import { layerRole, TRACE_COLORS, TRACE_SELECTED_FILL, TRACE_SELECTION_OUTLINE, traceOutlineMeters } from "../../lib/board/layers.ts";
 
 type SurfaceInfo={size:[number,number];bbox:[number,number,number,number]};
 export type Surfaces={top:SurfaceInfo;bottom:SurfaceInfo};
@@ -51,7 +52,7 @@ export async function prepareBoardSkin(root:THREE.Object3D,components:Set<THREE.
 }
 export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean,selection?:SurfaceSelection|null){
   const group=new THREE.Group();group.name="Net: "+net;
-  const g=netGeometry(board,net,selection),h=board.copperHeightsMm??{},compactPads=compactPadMarkers(board);
+  const g=netGeometry(board,net,selection),h=board.copperHeightsMm??{};
   const point=(x:number,y:number,layer:string)=>{
     const p=boardPointToWorld(board,{x,y},layer);
     // In opaque view, offset only the visual highlight outside the solder mask.
@@ -82,28 +83,7 @@ export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean
     const vertices:number[]=[];
     for(const zone of g.zones.filter(z=>z.layer===layer)){for(let i=0;i<zone.points.length;i++){const a=zone.points[i],b=zone.points[(i+1)%zone.points.length];vertices.push(...point(a.x,a.y,layer).toArray(),...point(b.x,b.y,layer).toArray());}}
     if(vertices.length){const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices,3));const z=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color,depthTest:!xray,depthWrite:false,transparent:true,opacity:.64,toneMapped:false}));z.renderOrder=11;group.add(z);}
-    const viaCaps=g.vias.filter(v=>v.layers?.includes(layer));
-    if(viaCaps.length){
-      const caps=new THREE.InstancedMesh(new THREE.CircleGeometry(1,24),new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:xray,depthWrite:false,depthTest:!xray,toneMapped:false}),viaCaps.length);
-      viaCaps.forEach((v,i)=>{dummy.position.copy(point(v.x,v.y,layer));dummy.position.y+=layer==="B.Cu"?-.00004:.00004;dummy.rotation.set(-Math.PI/2,0,0);const r=compactMarkerDiameter(v.diameter??.24*board.unitsPerMm,board.unitsPerMm)/board.unitsPerMm/2000;dummy.scale.set(r,r,1);dummy.updateMatrix();caps.setMatrixAt(i,dummy.matrix);});caps.renderOrder=14;caps.computeBoundingSphere();group.add(caps);
-    }
-    const pins=g.pins.filter(p=>p.layers?.includes(layer));
-    if(pins.length){
-      const faces:number[]=[],edges:number[]=[];
-      for(const p of pins){
-        const origin=point(p.x,p.y,layer),sign=layer==="B.Cu"?-1:1,yy=origin.y+sign*.000031;
-        const unit=board.unitsPerMm*1000;
-        const r=(compactPads.get(p)??0)/unit/2;
-        if(r<=0)continue;
-        // Tiny electrical contact marker; leave the actual KiCad copper alone.
-        const pts=Array.from({length:24},(_,i)=>new THREE.Vector2(Math.cos(i*Math.PI/12)*r,Math.sin(i*Math.PI/12)*r));
-        for(const tri of THREE.ShapeUtils.triangulateShape(pts,[]))for(const i of tri)faces.push(origin.x+pts[i].x,yy,origin.z-pts[i].y);
-        for(let i=0;i<pts.length;i++){const a=pts[i],b=pts[(i+1)%pts.length];edges.push(origin.x+a.x,yy+sign*.000001,origin.z-a.y,origin.x+b.x,yy+sign*.000001,origin.z-b.y);}
-      }
-      const pad=new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(faces,3)),new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:xray,depthWrite:false,depthTest:!xray,toneMapped:false}));
-      pad.name="Marcadores de pad compactos";pad.renderOrder=14;group.add(pad);
-      const border=new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(edges,3)),new THREE.LineBasicMaterial({color:TRACE_SELECTION_OUTLINE,depthWrite:false,depthTest:!xray,toneMapped:false}));border.renderOrder=15;group.add(border);
-    }
+    for(const object of surfacePadMeshes(board,g,layer,xray,false))group.add(object);
   }
   if(xray&&g.vias.length){
     const vias=g.vias.filter(v=>v.layers?.some(l=>layers.has(l)));
@@ -111,6 +91,39 @@ export function makeRoute(board:Board,net:string,layers:Set<string>,xray:boolean
     vias.forEach((v,i)=>{const a=point(v.x,v.y,v.layers![0]),b=point(v.x,v.y,v.layers![1]);const r=compactMarkerDiameter(v.diameter??.24*board.unitsPerMm,board.unitsPerMm)/board.unitsPerMm/2000;dummy.position.copy(a).add(b).multiplyScalar(.5);dummy.rotation.set(0,0,0);dummy.scale.set(r,Math.max(Math.abs(a.y-b.y),.00005),r);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});mesh.renderOrder=13;mesh.computeBoundingSphere();group.add(mesh);
   }
   return group;
+}
+
+/** Full pad surface in physical KiCad coordinates. Both blue selection
+ * and the green pulse use exactly the same footprint. */
+function surfacePadMeshes(board:Board,g:ReturnType<typeof netGeometry>,layer:string,xray:boolean,flow:boolean){
+  const objects:THREE.Object3D[]=[];
+  const sign=layer==="B.Cu"?-1:1,unit=board.unitsPerMm*1000;
+  const y=(board.copperHeightsMm?.[layer]??0)/1000+sign*(flow?.00015:xray?.00004:.000102);
+  const color=flow?"#52ff6b":TRACE_SELECTED_FILL;
+  const material=()=>new THREE.MeshBasicMaterial({color,side:THREE.DoubleSide,transparent:flow||xray,depthWrite:false,depthTest:!xray,toneMapped:false});
+  const layouts=surfacePadLayouts(board),faces:number[]=[],edges:number[]=[];
+  for(const p of g.pins.filter(p=>p.layers?.includes(layer))){
+    for(const loop of layouts.get(p)??padLoops(p,board.unitsPerMm)){
+      const pts=loop.map(pt=>new THREE.Vector2((p.x+pt.x)/unit,(p.y+pt.y)/unit));
+      for(const tri of THREE.ShapeUtils.triangulateShape(pts,[]))for(const i of tri)faces.push(pts[i].x,y,-pts[i].y);
+      for(let i=0;i<pts.length;i++){const a=pts[i],b=pts[(i+1)%pts.length];edges.push(a.x,y+sign*.000001,-a.y,b.x,y+sign*.000001,-b.y);}
+    }
+  }
+  if(faces.length){
+    const mesh=new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(faces,3)),material());
+    mesh.name=flow?"Pulso de pad completo · "+layer:"Pads precisos · "+layer;mesh.renderOrder=flow?34:14;objects.push(mesh);
+  }
+  if(edges.length){
+    const border=new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(edges,3)),new THREE.LineBasicMaterial({color:TRACE_SELECTION_OUTLINE,depthWrite:false,depthTest:!xray,toneMapped:false}));
+    border.renderOrder=flow?35:15;objects.push(border);
+  }
+  const vias=g.vias.filter(v=>v.layers?.includes(layer));
+  if(vias.length){
+    const mesh=new THREE.InstancedMesh(new THREE.RingGeometry(.43,1,32),material(),vias.length),dummy=new THREE.Object3D();
+    vias.forEach((v,i)=>{const r=(v.diameter??.24*board.unitsPerMm)/unit/2;dummy.position.set(v.x/unit,y,-v.y/unit);dummy.rotation.set(-Math.PI/2,0,0);dummy.scale.set(r,r,1);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});
+    mesh.name=flow?"Pulso de vía · "+layer:"Vías precisas · "+layer;mesh.renderOrder=flow?34:14;mesh.computeBoundingSphere();objects.push(mesh);
+  }
+  return objects;
 }
 
 /** Visual pulses on the original KiCad geometry, not an electrical simulation. */
@@ -125,15 +138,19 @@ export function makeSignalFlow(board:Board,net:string,layers:Set<string>,xray:bo
   const core=new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:0x58ff69,depthWrite:false,depthTest:!xray,toneMapped:false}),capacity);
   const glow=new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial({color:0x39ff82,transparent:true,opacity:.3,depthWrite:false,depthTest:!xray,toneMapped:false}),capacity);
   core.renderOrder=33;glow.renderOrder=32;core.frustumCulled=glow.frustumCulled=false;root.add(glow,core);
+  const g=netGeometry(board,net,selection);
+  const pads=Object.keys(board.copperHeightsMm??{}).filter(l=>layers.has(l)&&(xray||l==="F.Cu"||l==="B.Cu")).flatMap(l=>surfacePadMeshes(board,g,l,xray,true));
+  if(pads.length)root.add(...pads);
   const dummy=new THREE.Object3D(),axis=new THREE.Vector3(0,0,1);
   function tick(seconds:number){let count=0;
+    for(const p of pads)if(p instanceof THREE.Mesh)(p.material as THREE.MeshBasicMaterial).opacity=padPulseOpacity(seconds);
     for(const span of spans){const s=board.segments[span.index],l=s.layer!;
       const a=new THREE.Vector3(...boardPointToWorld(board,{x:s.x1,y:s.y1},l)),b=new THREE.Vector3(...boardPointToWorld(board,{x:s.x2,y:s.y2},l)),dir=b.clone().sub(a),length=dir.length();
       const width=Math.max(.000075,(s.width??0)/board.unitsPerMm/1000),offset=l==="B.Cu"?-.00009:.00009;
       dummy.quaternion.setFromUnitVectors(axis,dir.clone().normalize());
       for(const [lo,hi] of pulseRanges(span,seconds)){
         dummy.position.copy(a).addScaledVector(dir,(lo+hi)/2);dummy.position.y+=offset;
-        dummy.scale.set(width*1.8,.000025,Math.max(.000001,length*(hi-lo)));dummy.updateMatrix();glow.setMatrixAt(count,dummy.matrix);
+        dummy.scale.set(width,.000025,Math.max(.000001,length*(hi-lo)));dummy.updateMatrix();glow.setMatrixAt(count,dummy.matrix);
         dummy.scale.x=width*.72;dummy.updateMatrix();core.setMatrixAt(count++,dummy.matrix);
       }
     }

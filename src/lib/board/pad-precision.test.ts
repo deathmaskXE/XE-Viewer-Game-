@@ -6,8 +6,10 @@ import {padBounds,padDistance,padLoops,compactPadMarkers,compactMarkerPixels,com
 import {acceptsSide,pickBoardCopper} from "./geometry.ts";
 import {pickSurfaceCopper,netGeometry} from "./route3d.ts";
 import {generatePcbPlan} from "./generated-pcb.ts";
-import {buildFlowSpans} from "./diagnostic-route.ts";
-import {createGeneratedModel,applyModelVisibility,createGeneratedHighlight,pickGenerated,disposeGenerated} from "../../components/bench/generated-pcb-mesh.ts";
+import {buildFlowSpans,padPulseOpacity} from "./diagnostic-route.ts";
+import {surfacePadLayouts,surfacePadDistance} from "./pad-display.ts";
+import {makeRoute,makeSignalFlow} from "../../components/bench/pcb3d-geometry.ts";
+import {createGeneratedModel,applyModelVisibility,createGeneratedHighlight,createGeneratedFlow,pickGenerated,disposeGenerated} from "../../components/bench/generated-pcb-mesh.ts";
 import * as THREE from "three";
 
 const source=await readFile(new URL("../../../public/models/xbox1914/MCU_Board.kicad_pcb",import.meta.url));
@@ -82,15 +84,42 @@ test("legacy oversized neighboring pads receive small separated markers; origina
  assert.equal(padDistance(original,u,original.x+u,original.y),0);
  assert.equal(compactMarkerPixels(a,1e6),10);
 });
-test("3D highlighted instances are compact without changing the original pad or selected route",()=>{
- const {p,index}=pin("P9","2"),plan=generatePcbPlan(board),pad=plan.primitives.find(v=>v.kind==="pin"&&v.index===index)!;
- const normalSize=pad.size.slice();
- const highlight=createGeneratedHighlight(plan,p.net,{kind:"pin",index},new Set(["B.Cu"]),false,false,true,"bottom",new Set(["B.Cu"]));
- const markers=highlight.children.filter((o):o is THREE.InstancedMesh=>o instanceof THREE.InstancedMesh&&o.userData.kind==="pin"&&o.userData.compactMarker===true);
- assert.ok(markers.length>0);const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),scale=new THREE.Vector3(),rotation=new THREE.Quaternion();let matches=0;
- for(const mesh of markers)for(let i=0;i<mesh.count;i++){mesh.getMatrixAt(i,matrix);matrix.decompose(position,rotation,scale);assert.ok(scale.x<=.180001&&scale.z<=.180001);if(Math.hypot(position.x-pad.center[0],position.z-pad.center[2])<1e-4)matches++;}
- assert.ok(matches>0);assert.deepEqual(pad.size,normalSize);assert.ok(highlight.children.some(o=>o.name.startsWith("Pistas")));
- disposeGenerated(highlight);
+test("3D blue pad and green pulse use the same exact P9 footprint, with no size cap or expansion",()=>{
+ const {p,index}=pin("P9","2"),plan=generatePcbPlan(board),pad=plan.primitives.find(v=>v.kind==="pin"&&v.index===index&&v.layerIds.includes("B.Cu"))!;
+ const normalSize=pad.size.slice(),layers=new Set(["B.Cu"]),selection={kind:"pin" as const,index};
+ const highlight=createGeneratedHighlight(plan,p.net,selection,layers,false,false,true,"bottom",layers);
+ const pulse=createGeneratedFlow(plan,[],layers,"bottom",false,{net:"",selection});
+ const verify=(root:THREE.Group)=>{
+   const meshes=root.children.filter((o):o is THREE.InstancedMesh=>o instanceof THREE.InstancedMesh&&o.userData.kind==="pin"&&o.userData.fullPad===true);
+   assert.ok(meshes.length);const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),scale=new THREE.Vector3(),rotation=new THREE.Quaternion();let matches=0;
+   for(const mesh of meshes)for(let i=0;i<mesh.count;i++){mesh.getMatrixAt(i,matrix);matrix.decompose(position,rotation,scale);if(Math.hypot(position.x-pad.center[0],position.z-pad.center[2])<1e-4){matches++;assert.ok(Math.abs(scale.x-pad.size[0])<1e-6);assert.ok(Math.abs(scale.z-pad.size[2])<1e-6);}}
+   assert.equal(matches,1);return meshes;
+ };
+ verify(highlight);const meshes=verify(pulse.root);assert.equal(meshes.reduce((n,m)=>n+m.count,0),1);
+ pulse.tick(0);const bright=(meshes[0].material as THREE.MeshBasicMaterial).opacity;pulse.tick(.575);assert.ok(bright>.9&&(meshes[0].material as THREE.MeshBasicMaterial).opacity<.2);
+ assert.deepEqual(pad.size,normalSize);assert.ok(highlight.children.some(o=>o.name.startsWith("Pistas")));
+ disposeGenerated(highlight);disposeGenerated(pulse.root);
+});
+
+test("2D display shares exact copper loops, keeps legacy neighboring pads apart and preserves rear pads",()=>{
+ const p=pin("P9","2").p;
+ assert.deepEqual(surfacePadLayouts(board).get(p),p.copperOutlines);
+ const a={...p,copperOutlines:undefined,size:{x:5*u,y:5*u}},b={...a,x:a.x+.2*u,net:"OTHER"},rear={...a,side:"top" as const};
+ const legacy={...board,pins:[a,b,rear]},layout=surfacePadLayouts(legacy),one=padBounds(layout.get(a)!),two=padBounds(layout.get(b)!);
+ assert.ok(a.x+one.maxX<b.x+two.minX);const gap=(a.x+one.maxX+b.x+two.minX)/2;assert.ok(surfacePadDistance(legacy,a,gap,a.y)>0&&surfacePadDistance(legacy,b,gap,b.y)>0);assert.ok(Math.abs(padBounds(layout.get(rear)!).width-5*u)<1e-6);
+ assert.ok(padPulseOpacity(0)>.9&&padPulseOpacity(.575)<.2);
+});
+
+test("built-in Xbox 1914 model blue and animated pad meshes preserve the recorded 0.85 × 1.9612 mm footprint",()=>{
+ const {p,index}=pin("P9","2"),selection={kind:"pin" as const,index},layers=new Set(["B.Cu"]);
+ const staticRoot=makeRoute(board,"",layers,false,selection),pulse=makeSignalFlow(board,"",layers,false,selection);
+ const blue=staticRoot.children.find(o=>o.name==="Pads precisos · B.Cu") as THREE.Mesh;
+ const green=pulse.root.children.find(o=>o.name==="Pulso de pad completo · B.Cu") as THREE.Mesh;
+ assert.ok(blue&&green);
+ for(const mesh of [blue,green]){mesh.geometry.computeBoundingBox();const b=mesh.geometry.boundingBox!;assert.ok(Math.abs((b.max.x-b.min.x)*1000-.85)<1e-4);assert.ok(Math.abs((b.max.z-b.min.z)*1000-1.9612)<1e-4);}
+ const peak=(green.material as THREE.MeshBasicMaterial).opacity;pulse.tick(.575);assert.ok(peak>.9&&(green.material as THREE.MeshBasicMaterial).opacity<.2);
+ assert.ok(!pulse.root.children.some(o=>o.name.includes("F.Cu")));
+ disposeGenerated(staticRoot);disposeGenerated(pulse.root);
 });
 
 test("legacy KiCad connector P9 pads remain individually separated in the generated 3D model",()=>{

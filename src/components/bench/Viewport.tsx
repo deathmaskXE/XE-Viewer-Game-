@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { acceptsSide, pickAt, pickTraceSegment, pickBoardCopper, prepare, type Bounds } from "@/lib/board/geometry";
-import {isCopperPad,padLoops,padBounds,compactPadMarkers,compactMarkerDiameter,compactMarkerPixels} from "@/lib/board/pads";
+import {isCopperPad,padLoops,padBounds} from "@/lib/board/pads";
+import {surfacePadLayouts} from "@/lib/board/pad-display";
 import type { Board, BoardPin, BoardSegment, Side } from "@/lib/board/types";
 import { formatMm, formatSpan } from "@/lib/board/units";
 import type { OverlayRecord, Tool, ViewSide } from "@/lib/bench/model";
@@ -15,7 +16,7 @@ export type ViewportHandle = {
 };
 
 import { DEFAULT_BOARD_LAYERS, segmentLayerVisible, segmentRole, drawingFace, selectionLayerVisible, selectedRouteVisible, copperColor, MASK_BODY_COLOR, TRACE_SELECTED_FILL, TRACE_SELECTION_OUTLINE, TRACE_OUTLINE_PX, traceLayerLabel, type BoardLayerState, type CopperAppearance, type LayerAssignments, type LayerRole } from "@/lib/board/layers";
-import {pulseRanges,type CopperPoint,type FlowSpan} from "@/lib/board/diagnostic-route";
+import {pulseRanges,padPulseOpacity,type CopperPoint,type FlowSpan} from "@/lib/board/diagnostic-route";
 import {componentEnvelope} from "@/lib/board/component-style";
 import {recoverOutlineLoops} from "@/lib/board/generated-pcb";
 const isGround = (net?: string) => /(?:^|[^a-z0-9])(?:[adp]?gnd|ground|vss)(?:$|[^a-z0-9])/i.test(net ?? "");
@@ -24,7 +25,7 @@ type Props = {
   layers?: BoardLayerState;
   layerAssignments?: LayerAssignments;
   appearance?:CopperAppearance;
-  illuminate?:boolean;flowSpans?:FlowSpan[];routeFilter?:{segments:Set<number>;vias:Set<number>;points:CopperPoint[]};onCopperPoint?:(p:CopperPoint)=>void;
+  illuminate?:boolean;flowEnabled?:boolean;flowSpans?:FlowSpan[];routeFilter?:{segments:Set<number>;vias:Set<number>;points:CopperPoint[]};onCopperPoint?:(p:CopperPoint)=>void;
   projectId: string | null;
   overlays: OverlayRecord[];
   urls: Record<string, string>;
@@ -56,13 +57,13 @@ const PAL = {
 
 type Cam = { x: number; y: number; zoom: number };
 
-export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignments = {}, appearance="mask",illuminate=true,flowSpans=[],routeFilter,onCopperPoint, projectId, overlays, urls, unitsPerMm, ref, viewSide, viewMirror, strictFace = false, linked=false, pane="front", linkedCamera=null, onCameraSync }: Props) {
+export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignments = {}, appearance="mask",illuminate=true,flowEnabled=false,flowSpans=[],routeFilter,onCopperPoint, projectId, overlays, urls, unitsPerMm, ref, viewSide, viewMirror, strictFace = false, linked=false, pane="front", linkedCamera=null, onCameraSync }: Props) {
   const layerRef = useRef(layers);
   layerRef.current = layers;
   const assignmentRef = useRef(layerAssignments);
   assignmentRef.current = layerAssignments;
   const appearanceRef=useRef(appearance);appearanceRef.current=appearance;
-  const diagnosticRef=useRef({illuminate,flowSpans,routeFilter,onCopperPoint});diagnosticRef.current={illuminate,flowSpans,routeFilter,onCopperPoint};
+  const diagnosticRef=useRef({illuminate,flowEnabled,flowSpans,routeFilter,onCopperPoint});diagnosticRef.current={illuminate,flowEnabled,flowSpans,routeFilter,onCopperPoint};
   const flowCanvas=useRef<HTMLCanvasElement>(null);
   const linkedRef=useRef({linked,pane,snapshot:linkedCamera,onCameraSync,projectId});
   linkedRef.current={linked,pane,snapshot:linkedCamera,onCameraSync,projectId};
@@ -75,7 +76,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   const rotation = useRef(0);
   const userMoved = useRef(false);
   const size = useRef({ w: 1, h: 1 });
-  const [hud, setHud] = useState("100% · Pad compacto");
+  const [hud, setHud] = useState("100% · Pad preciso");
   const [cursor, setCursor] = useState("");
   const [hover, setHover] = useState<{ sx: number; sy: number; label: string } | null>(null);
   const images = useRef(new Map<string, HTMLImageElement>());
@@ -110,7 +111,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   const scaleOverlay = useBench((state) => state.scaleOverlay);
 
   const prep = useMemo(() => (board ? prepare(board) : null), [board]);
-  const padMarkers=useMemo(()=>board?compactPadMarkers(board):null,[board]);
+  const padLayouts=useMemo(()=>board?surfacePadLayouts(board):null,[board]);
   const displayOutline=useMemo(()=>board?(board.outline.length>=3?board.outline:recoverOutlineLoops(board.outlineSegments??[],board.unitsPerMm).loops[0]??[]):[],[board]);
   const partVisuals=useMemo(()=>{
     if(!board)return [];
@@ -177,7 +178,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
   // Identical source path for gold copper and blue selection, including
   // rotation, the reflected underside, rounded and custom pad shapes.
   const projectPad=(pin:BoardPin,units:number)=>{
-    const path=new Path2D(),loops=padLoops(pin,units);
+    const path=new Path2D(),loops=padLayouts?.get(pin)??padLoops(pin,units);
     for(const loop of loops){loop.forEach((pt,i)=>{const p=project(pin.x+pt.x,pin.y+pt.y);if(i===0)path.moveTo(p.x,p.y);else path.lineTo(p.x,p.y);});path.closePath();}
     const bounds=padBounds(loops);return {path,bounds};
   };
@@ -192,7 +193,7 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
 
   const publishHud = () => {
     const pct = Math.round((cam.current.zoom / Math.max(fitZoom.current, 1e-9)) * 100);
-    setHud(`${pct}% · ${rotation.current}° · Pad compacto`);
+    setHud(`${pct}% · ${rotation.current}° · Pad preciso`);
   };
 
   const draw = () => {
@@ -463,19 +464,21 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
     live.pins.forEach((pin,index)=>{
       const hot=route?route.points.some(p=>p.kind==="pin"&&p.index===index):(routeNet&&pin.net===routeNet)||current.selectedPin===index;
       if(!hot||!isCopperPad(pin)||!acceptsSide(pin.side,current.side))return;
-      const p=project(pin.x,pin.y),diameter=compactMarkerPixels(padMarkers?.get(pin)??0,cam.current.zoom);
-      if(diameter<=0||p.x+diameter<0||p.x-diameter>w||p.y+diameter<0||p.y-diameter>h)return;
-      const {path}=projectPad(pin,live.unitsPerMm);
-      // Only mark the electrical contact with a compact dot. Full copper stays
-      // its original size and the entire selected net's traces stay illuminated.
-      ctx.save();ctx.clip(path);ctx.beginPath();ctx.arc(p.x,p.y,diameter/2,0,Math.PI*2);
-      ctx.fillStyle=blue;ctx.fill();ctx.clip();ctx.strokeStyle=TRACE_SELECTION_OUTLINE;
-      ctx.lineWidth=Math.min(1.2,diameter*.26);ctx.stroke();ctx.restore();
+      const p=project(pin.x,pin.y),{path,bounds}=projectPad(pin,live.unitsPerMm);
+      const margin=Math.max(bounds.width,bounds.height)*cam.current.zoom;
+      if(p.x+margin<0||p.x-margin>w||p.y+margin<0||p.y-margin>h)return;
+      // Fill the complete visible copper geometry, never a larger screen-space
+      // dot. The outline is clipped inside so it cannot touch a neighbor.
+      ctx.save();ctx.fillStyle=blue;ctx.fill(path);ctx.clip(path);
+      ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.min(1.15,Math.min(bounds.width,bounds.height)*cam.current.zoom*.25);ctx.stroke(path);ctx.restore();
     });
     live.nails.forEach((nail,index)=>{
       if(!(route?route.vias.has(index)||route.points.some(p=>p.kind==="nail"&&p.index===index):((routeNet&&nail.net===routeNet)||current.selectedNail===index))||!acceptsSide(nail.side,current.side))return;
-      const p=project(nail.x,nail.y),r=compactMarkerPixels(compactMarkerDiameter(nail.diameter??.24*live.unitsPerMm,live.unitsPerMm),cam.current.zoom)/2;
-      if(r<=0)return;ctx.save();ctx.beginPath();ctx.arc(p.x,p.y,r,0,Math.PI*2);ctx.fillStyle=blue;ctx.fill();ctx.clip();ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.min(1.4,r*.3);ctx.stroke();ctx.restore();
+      const p=project(nail.x,nail.y),r=(nail.diameter??.24*live.unitsPerMm)*cam.current.zoom/2;
+      if(r<=0)return;
+      const path=new Path2D();path.arc(p.x,p.y,r,0,Math.PI*2);
+      if(nail.layers?.length===2){path.moveTo(p.x+r*.43,p.y);path.arc(p.x,p.y,r*.43,0,Math.PI*2);}
+      ctx.save();ctx.fillStyle=blue;ctx.fill(path,"evenodd");ctx.clip(path,"evenodd");ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.min(1.15,r*.3);ctx.stroke(path);ctx.restore();
     });
     ctx.restore();
     }
@@ -553,13 +556,31 @@ export function Viewport({ board, layers = DEFAULT_BOARD_LAYERS, layerAssignment
             const a=project(seg.x1,seg.y1),b=project(seg.x2,seg.y2),width=Math.max(.55,seg.width?seg.width*cam.current.zoom:1);
             if(Math.max(a.x,b.x)<-20||Math.min(a.x,b.x)>w+20||Math.max(a.y,b.y)<-20||Math.min(a.y,b.y)>h+20)continue;
             for(const [t,u] of pulseRanges(span,ms/1000)){ctx.beginPath();ctx.moveTo(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t);ctx.lineTo(a.x+(b.x-a.x)*u,a.y+(b.y-a.y)*u);ctx.strokeStyle="rgba(52,255,110,.32)";ctx.lineWidth=width;ctx.stroke();ctx.strokeStyle="#52ff6b";ctx.lineWidth=width*.75;ctx.stroke();}
-          }ctx.restore();}
+          }
+          const route=diagnosticRef.current.routeFilter,net=current.selectedNet;
+          ctx.globalAlpha=padPulseOpacity(ms/1000);ctx.fillStyle="#52ff6b";
+          for(const [index,pin] of board.pins.entries()){
+            const hot=route?route.points.some(p=>p.kind==="pin"&&p.index===index):Boolean(net&&pin.net===net)||current.selectedPin===index;
+            if(!hot||!isCopperPad(pin)||!acceptsSide(pin.side,current.side))continue;
+            const {path,bounds}=projectPad(pin,board.unitsPerMm),p=project(pin.x,pin.y),margin=Math.max(bounds.width,bounds.height)*cam.current.zoom;
+            if(p.x+margin<0||p.x-margin>w||p.y+margin<0||p.y-margin>h)continue;
+            ctx.fill(path);ctx.save();ctx.clip(path);ctx.globalAlpha=.9;ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.min(1.15,Math.min(bounds.width,bounds.height)*cam.current.zoom*.25);ctx.stroke(path);ctx.restore();
+          }
+          for(const [index,v] of board.nails.entries()){
+            const hot=route?route.vias.has(index)||route.points.some(p=>p.kind==="nail"&&p.index===index):Boolean(net&&v.net===net)||current.selectedNail===index;
+            if(!hot||!acceptsSide(v.side,current.side))continue;
+            const p=project(v.x,v.y),r=(v.diameter??.24*board.unitsPerMm)*cam.current.zoom/2;
+            if(r<=0||p.x+r<0||p.x-r>w||p.y+r<0||p.y-r>h)continue;
+            const path=new Path2D();path.arc(p.x,p.y,r,0,Math.PI*2);if(v.layers?.length===2){path.moveTo(p.x+r*.43,p.y);path.arc(p.x,p.y,r*.43,0,Math.PI*2);}
+            ctx.fill(path,"evenodd");ctx.save();ctx.clip(path,"evenodd");ctx.globalAlpha=.9;ctx.strokeStyle=TRACE_SELECTION_OUTLINE;ctx.lineWidth=Math.min(1.15,r*.3);ctx.stroke(path);ctx.restore();
+          }
+          ctx.restore();}
       }
       raf=requestAnimationFrame(paint);
     };
-    if(flowSpans.length)raf=requestAnimationFrame(paint);else canvas.getContext("2d")?.clearRect(0,0,canvas.width,canvas.height);
+    if(flowEnabled&&(flowSpans.length||selectedNet||selectedPin!=null||selectedNail!=null||routeFilter))raf=requestAnimationFrame(paint);else canvas.getContext("2d")?.clearRect(0,0,canvas.width,canvas.height);
     return()=>{cancelAnimationFrame(raf);canvas.getContext("2d")?.clearRect(0,0,canvas.width,canvas.height);};
-  },[flowSpans,board]);
+  },[flowEnabled,flowSpans,board,selectedNet,selectedPin,selectedNail,routeFilter]);
   const fitBox = (box: Bounds, pad = 0.86, remember = false) => {
     const { w, h } = size.current;
     if (w < 8 || h < 8) return;
